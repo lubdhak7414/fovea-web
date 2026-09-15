@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "fovea-web": {
+      "command": "node",
+      "args": ["dist/server/index.js"],
+      "env": {
+        "WS_PORT": "8080",
+        "LOG_LEVEL": "info"
+      }
+    }
+  }
+}
