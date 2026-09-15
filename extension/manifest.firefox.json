@@ -3,7 +3,7 @@
   "name": "Fovea Web (Firefox)",
   "version": "1.1.0",
   "description": "Fovea Web — MCP extension for mobile layout auditing & automation",
-  "permissions": ["activeTab", "scripting", "tabs", "debugger", "alarms"],
+  "permissions": ["activeTab", "scripting", "tabs", "debugger", "alarms", "storage"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "scripts": ["background.js"]
