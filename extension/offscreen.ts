@@ -24,10 +24,12 @@ function buildWsUrl(): string {
 }
 
 async function loadWsSettings(): Promise<void> {
+  // Offscreen documents can't use chrome.storage directly — only chrome.runtime
+  // messaging is available here — so ask the service worker for the settings.
   try {
-    const stored = await chrome.storage.local.get(['wsPort', 'wsToken']);
-    if (typeof stored['wsPort'] === 'number' && stored['wsPort'] > 0 && stored['wsPort'] < 65536) wsPort = stored['wsPort'];
-    wsToken = typeof stored['wsToken'] === 'string' && stored['wsToken'] ? stored['wsToken'] : undefined;
+    const settings = await chrome.runtime.sendMessage({ type: 'FOVEA_GET_WS_SETTINGS' }) as { wsPort?: number; wsToken?: string } | undefined;
+    if (settings && typeof settings.wsPort === 'number' && settings.wsPort > 0 && settings.wsPort < 65536) wsPort = settings.wsPort;
+    wsToken = settings && typeof settings.wsToken === 'string' && settings.wsToken ? settings.wsToken : undefined;
   } catch (e) { log('Failed to load WS settings, using defaults', e); }
 }
 

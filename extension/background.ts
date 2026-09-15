@@ -533,6 +533,12 @@ async function handleAction(req: WSRequestMessage): Promise<WSResponseMessage> {
 
 // --- Popup + offscreen-document messaging ---
 chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sendResponse) => {
+  if (msg['type'] === 'FOVEA_GET_WS_SETTINGS') {
+    // The offscreen document can't read chrome.storage itself — only the
+    // service worker has full extension API access there.
+    loadWsSettings().then(() => sendResponse({ wsPort, wsToken }));
+    return true;
+  }
   if (msg['type'] === 'FOVEA_WS_STATUS') {
     // Reported by the offscreen document (Chrome path only)
     wsConnected = !!msg['connected'];
