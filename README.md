@@ -1,6 +1,8 @@
 # Fovea Web
 
-Cross-browser **MCP server + Manifest V3 extension** for **mobile-first layout auditing** and browser automation. The only MCP that thinks like a responsive QA, not just a click-bot.
+A browser extension plus a small local server that lets an AI assistant see and control your actual browser tab — not a throwaway automation profile, your real, already-logged-in tab — and specifically check whether a page's mobile layout is broken (overflowing content, unreadable text, tiny tap targets) rather than just clicking around it.
+
+Under the hood it's a **cross-browser MCP server + Manifest V3 extension** for mobile-first layout auditing and browser automation. Most MCP browser tools treat the browser as a robot to click through; this one is built to think like a responsive-QA engineer first.
 
 ## Architecture
 
@@ -19,7 +21,7 @@ AI Harness <--(Stdio/MCP)--> MCP Server <--(WebSocket :8080)--> Extension Backgr
 | Media query introspection | ✅ `get_media_queries` | ❌ | ❌ | ❌ |
 | Keeps logged-in session | ✅ extension | ❌ isolated profile | ❌ | ✅ read-only |
 
-## 🚀 Quick Start
+## Quick Start
 
 ### 1. Build
 ```bash
