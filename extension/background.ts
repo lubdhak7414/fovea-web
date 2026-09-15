@@ -16,23 +16,51 @@ type WSResponseMessage = {
   error?: string;
 };
 
-const WS_URL = 'ws://127.0.0.1:8080';
+const DEFAULT_WS_PORT = 8080;
 const RECONNECT_BASE_MS = 2000;
 const RECONNECT_MAX_MS = 30000;
 
 let ws: WebSocket | null = null;
 let reconnectDelay = RECONNECT_BASE_MS;
 let reconnectAlarmSet = false;
+let wsPort = DEFAULT_WS_PORT;
+let wsToken: string | undefined;
 
 const consoleLogs: Array<{ level: string; text: string; timestamp: number }> = [];
 
 function log(...args: unknown[]): void { console.log('[Fovea Web BG]', ...args); }
 
+function buildWsUrl(): string {
+  const base = `ws://127.0.0.1:${wsPort}`;
+  return wsToken ? `${base}?token=${encodeURIComponent(wsToken)}` : base;
+}
+
+async function loadWsSettings(): Promise<void> {
+  try {
+    const stored = await chrome.storage.local.get(['wsPort', 'wsToken']);
+    if (typeof stored['wsPort'] === 'number' && stored['wsPort'] > 0 && stored['wsPort'] < 65536) wsPort = stored['wsPort'];
+    wsToken = typeof stored['wsToken'] === 'string' && stored['wsToken'] ? stored['wsToken'] : undefined;
+  } catch (e) { log('Failed to load WS settings, using defaults', e); }
+}
+
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (changes['wsPort']) {
+    const v = changes['wsPort'].newValue;
+    wsPort = typeof v === 'number' && v > 0 && v < 65536 ? v : DEFAULT_WS_PORT;
+  }
+  if (changes['wsToken']) {
+    const v = changes['wsToken'].newValue;
+    wsToken = typeof v === 'string' && v ? v : undefined;
+  }
+});
+
 function connectWebSocket(): void {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
-  log(`Connecting to ${WS_URL} ...`);
+  const url = buildWsUrl();
+  log(`Connecting to ws://127.0.0.1:${wsPort} ${wsToken ? '(token protected)' : ''} ...`);
   try {
-    ws = new WebSocket(WS_URL);
+    ws = new WebSocket(url);
   } catch (e) { log('WS construct failed', e); scheduleReconnectAlarm(); return; }
   ws.onopen = () => { log('WebSocket connected'); reconnectDelay = RECONNECT_BASE_MS; updateBadge(true); };
   ws.onmessage = async (event: MessageEvent) => {
@@ -85,8 +113,8 @@ chrome.alarms?.onAlarm.addListener((a) => {
     connectWebSocket();
   }
 });
-chrome.runtime.onStartup?.addListener(() => connectWebSocket());
-chrome.runtime.onInstalled?.addListener(() => connectWebSocket());
+chrome.runtime.onStartup?.addListener(() => { loadWsSettings().then(connectWebSocket); });
+chrome.runtime.onInstalled?.addListener(() => { loadWsSettings().then(connectWebSocket); });
 
 // --- Tab helpers ---
 async function getActiveTab(): Promise<chrome.tabs.Tab> {
@@ -485,11 +513,16 @@ async function handleAction(req: WSRequestMessage): Promise<WSResponseMessage> {
 chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sendResponse) => {
   if (msg['type'] === 'GET_WS_STATUS') { sendResponse({ connected: ws !== null && ws.readyState === WebSocket.OPEN }); return true; }
   if (msg['type'] === 'RECONNECT_WS') {
-    if (ws) { try { ws.close(); } catch {} ws = null; }
-    reconnectDelay = RECONNECT_BASE_MS;
-    reconnectAlarmSet = false;
-    try { chrome.alarms.clear('fovea_reconnect'); } catch {}
-    connectWebSocket(); sendResponse({ reconnecting: true }); return true;
+    (async () => {
+      await loadWsSettings();
+      if (ws) { try { ws.close(); } catch {} ws = null; }
+      reconnectDelay = RECONNECT_BASE_MS;
+      reconnectAlarmSet = false;
+      try { chrome.alarms.clear('fovea_reconnect'); } catch {}
+      connectWebSocket();
+      sendResponse({ reconnecting: true, port: wsPort });
+    })();
+    return true;
   }
   if (msg['type'] === 'GET_TABS') {
     chrome.tabs.query({}).then((tabs) => sendResponse({ tabs: tabs.map((t) => ({ id: t.id, url: t.url, title: t.title })) }));
@@ -498,4 +531,4 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
   return false;
 });
 
-connectWebSocket();
+loadWsSettings().then(connectWebSocket);

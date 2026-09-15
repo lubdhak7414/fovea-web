@@ -5,6 +5,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   const auditBtn = document.getElementById('audit-btn') as HTMLButtonElement;
   const tabsList = document.getElementById('tabs-list')!;
   const metaText = document.getElementById('meta-text')!;
+  const portInput = document.getElementById('port-input') as HTMLInputElement;
+  const tokenInput = document.getElementById('token-input') as HTMLInputElement;
+
+  try {
+    const stored = await chrome.storage.local.get(['wsPort', 'wsToken']);
+    if (typeof stored['wsPort'] === 'number') portInput.value = String(stored['wsPort']);
+    if (typeof stored['wsToken'] === 'string') tokenInput.value = stored['wsToken'];
+  } catch {}
 
   async function checkStatus(): Promise<void> {
     try {
@@ -44,6 +52,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   reconnectBtn.addEventListener('click', async () => {
     statusText.textContent = 'Connecting...';
     statusDot.className = 'dot disconnected';
+    const port = Number(portInput.value);
+    const validPort = Number.isInteger(port) && port > 0 && port < 65536 ? port : 8080;
+    portInput.value = String(validPort);
+    const token = tokenInput.value.trim();
+    try {
+      await chrome.storage.local.set({ wsPort: validPort });
+      if (token) await chrome.storage.local.set({ wsToken: token });
+      else await chrome.storage.local.remove('wsToken');
+    } catch {}
     try { await chrome.runtime.sendMessage({ type: 'RECONNECT_WS' }); } catch {}
     setTimeout(checkStatus, 1200);
   });
