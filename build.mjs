@@ -23,7 +23,7 @@ await esbuild.build({
 
 // 2. Build Extension Scripts (background + content + popup)
 await esbuild.build({
-  entryPoints: ['extension/background.ts', 'extension/content.ts', 'extension/popup.ts'],
+  entryPoints: ['extension/background.ts', 'extension/content.ts', 'extension/popup.ts', 'extension/offscreen.ts'],
   bundle: true,
   platform: 'browser',
   target: 'chrome110',
@@ -32,7 +32,7 @@ await esbuild.build({
 });
 
 // 3. Copy static extension assets to dist
-for (const file of ['manifest.json', 'manifest.firefox.json', 'popup.html', 'icon16.png', 'icon48.png', 'icon128.png']) {
+for (const file of ['manifest.json', 'manifest.firefox.json', 'popup.html', 'offscreen.html', 'icon16.png', 'icon48.png', 'icon128.png']) {
   const src = resolve(`extension/${file}`);
   const dest = resolve(`dist/extension/${file}`);
   if (existsSync(src)) cpSync(src, dest);

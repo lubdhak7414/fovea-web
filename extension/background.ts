@@ -19,12 +19,19 @@ type WSResponseMessage = {
 const DEFAULT_WS_PORT = 8080;
 const RECONNECT_BASE_MS = 2000;
 const RECONNECT_MAX_MS = 30000;
+const OFFSCREEN_URL = 'offscreen.html';
+// Chrome (MV3 service worker) owns the socket in an offscreen document, since the
+// SW itself is suspended after ~30s idle and drops any WebSocket it holds directly.
+// Firefox's MV3 background script isn't subject to that, and has no offscreen API,
+// so it keeps the old direct-connection path below.
+const HAS_OFFSCREEN = typeof chrome.offscreen !== 'undefined';
 
-let ws: WebSocket | null = null;
+let ws: WebSocket | null = null; // only used on the Firefox direct-connection path
 let reconnectDelay = RECONNECT_BASE_MS;
 let reconnectAlarmSet = false;
 let wsPort = DEFAULT_WS_PORT;
 let wsToken: string | undefined;
+let wsConnected = false; // mirrors the offscreen document's reported status on Chrome
 
 const consoleLogs: Array<{ level: string; text: string; timestamp: number }> = [];
 
@@ -43,7 +50,26 @@ async function loadWsSettings(): Promise<void> {
   } catch (e) { log('Failed to load WS settings, using defaults', e); }
 }
 
+function updateBadge(connected: boolean): void {
+  try {
+    chrome.action.setBadgeText({ text: connected ? '●' : '○' });
+    chrome.action.setBadgeBackgroundColor({ color: connected ? '#10b981' : '#ef4444' });
+    chrome.action.setTitle({ title: connected ? 'Fovea Web: Connected' : 'Fovea Web: Disconnected' });
+  } catch {}
+}
+
+async function ensureOffscreenDocument(): Promise<void> {
+  if (await chrome.offscreen.hasDocument()) return;
+  await chrome.offscreen.createDocument({
+    url: OFFSCREEN_URL,
+    reasons: [chrome.offscreen.Reason.WORKERS],
+    justification: 'Holds a persistent WebSocket connection to the local Fovea Web MCP bridge; the service worker is suspended when idle and would drop it.',
+  });
+}
+
+// --- Firefox fallback: direct WS ownership in the background script ---
 chrome.storage.onChanged?.addListener((changes, area) => {
+  if (HAS_OFFSCREEN) return; // the offscreen document watches storage itself
   if (area !== 'local') return;
   if (changes['wsPort']) {
     const v = changes['wsPort'].newValue;
@@ -62,7 +88,7 @@ function connectWebSocket(): void {
   try {
     ws = new WebSocket(url);
   } catch (e) { log('WS construct failed', e); scheduleReconnectAlarm(); return; }
-  ws.onopen = () => { log('WebSocket connected'); reconnectDelay = RECONNECT_BASE_MS; updateBadge(true); };
+  ws.onopen = () => { log('WebSocket connected'); reconnectDelay = RECONNECT_BASE_MS; wsConnected = true; updateBadge(true); };
   ws.onmessage = async (event: MessageEvent) => {
     let req: WSRequestMessage;
     try { req = JSON.parse(event.data as string) as WSRequestMessage; } catch { log('Invalid JSON', event.data); return; }
@@ -74,7 +100,7 @@ function connectWebSocket(): void {
     }
     try { ws?.send(JSON.stringify(response)); } catch (e) { log('Failed to send response', e); }
   };
-  ws.onclose = () => { log('WebSocket closed'); ws = null; updateBadge(false); scheduleReconnectAlarm(); };
+  ws.onclose = () => { log('WebSocket closed'); ws = null; wsConnected = false; updateBadge(false); scheduleReconnectAlarm(); };
   ws.onerror = () => { log('WebSocket error'); };
 }
 
@@ -91,30 +117,26 @@ function scheduleReconnectAlarm(): void {
   }
 }
 
-function updateBadge(connected: boolean): void {
+if (!HAS_OFFSCREEN) {
+  // MV3 keep-alive: alarms survive service worker suspension (setInterval does NOT)
   try {
-    chrome.action.setBadgeText({ text: connected ? '●' : '○' });
-    chrome.action.setBadgeBackgroundColor({ color: connected ? '#10b981' : '#ef4444' });
-    chrome.action.setTitle({ title: connected ? 'Fovea Web: Connected' : 'Fovea Web: Disconnected' });
+    chrome.alarms.create('fovea_keepAlive', { periodInMinutes: 0.5 });
   } catch {}
+  chrome.alarms?.onAlarm.addListener((a) => {
+    if (a.name === 'fovea_keepAlive') {
+      if (!ws || ws.readyState !== WebSocket.OPEN) connectWebSocket();
+    }
+    if (a.name === 'fovea_reconnect') {
+      reconnectAlarmSet = false;
+      connectWebSocket();
+    }
+  });
+  chrome.runtime.onStartup?.addListener(() => { loadWsSettings().then(connectWebSocket); });
+  chrome.runtime.onInstalled?.addListener(() => { loadWsSettings().then(connectWebSocket); });
+} else {
+  chrome.runtime.onStartup?.addListener(() => { ensureOffscreenDocument(); });
+  chrome.runtime.onInstalled?.addListener(() => { ensureOffscreenDocument(); });
 }
-
-// MV3 keep-alive: alarms survive service worker suspension (setInterval does NOT)
-try {
-  chrome.alarms.create('fovea_keepAlive', { periodInMinutes: 0.5 });
-} catch {}
-chrome.alarms?.onAlarm.addListener((a) => {
-  if (a.name === 'fovea_keepAlive') {
-    // Keep SW alive + probe WS
-    if (!ws || ws.readyState !== WebSocket.OPEN) connectWebSocket();
-  }
-  if (a.name === 'fovea_reconnect') {
-    reconnectAlarmSet = false;
-    connectWebSocket();
-  }
-});
-chrome.runtime.onStartup?.addListener(() => { loadWsSettings().then(connectWebSocket); });
-chrome.runtime.onInstalled?.addListener(() => { loadWsSettings().then(connectWebSocket); });
 
 // --- Tab helpers ---
 async function getActiveTab(): Promise<chrome.tabs.Tab> {
@@ -509,11 +531,38 @@ async function handleAction(req: WSRequestMessage): Promise<WSResponseMessage> {
   }
 }
 
-// --- Popup messaging ---
+// --- Popup + offscreen-document messaging ---
 chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sendResponse) => {
-  if (msg['type'] === 'GET_WS_STATUS') { sendResponse({ connected: ws !== null && ws.readyState === WebSocket.OPEN }); return true; }
+  if (msg['type'] === 'FOVEA_WS_STATUS') {
+    // Reported by the offscreen document (Chrome path only)
+    wsConnected = !!msg['connected'];
+    updateBadge(wsConnected);
+    return false;
+  }
+  if (msg['type'] === 'FOVEA_WS_ACTION') {
+    // Action request relayed in from the offscreen document's WebSocket — only the
+    // service worker has chrome.debugger/tabs access, so it does the actual work.
+    const payload = msg['payload'] as WSRequestMessage;
+    handleAction(payload)
+      .then(sendResponse)
+      .catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        sendResponse({ id: payload?.id, success: false, error: message });
+      });
+    return true;
+  }
+  if (msg['type'] === 'GET_WS_STATUS') {
+    sendResponse({ connected: HAS_OFFSCREEN ? wsConnected : ws !== null && ws.readyState === WebSocket.OPEN });
+    return true;
+  }
   if (msg['type'] === 'RECONNECT_WS') {
     (async () => {
+      if (HAS_OFFSCREEN) {
+        await ensureOffscreenDocument();
+        try { await chrome.runtime.sendMessage({ type: 'FOVEA_RECONNECT' }); } catch {}
+        sendResponse({ reconnecting: true });
+        return;
+      }
       await loadWsSettings();
       if (ws) { try { ws.close(); } catch {} ws = null; }
       reconnectDelay = RECONNECT_BASE_MS;
@@ -531,4 +580,5 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
   return false;
 });
 
-loadWsSettings().then(connectWebSocket);
+if (HAS_OFFSCREEN) ensureOffscreenDocument();
+else loadWsSettings().then(connectWebSocket);

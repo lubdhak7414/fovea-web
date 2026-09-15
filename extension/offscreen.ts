@@ -1,0 +1,80 @@
+/**
+ * Fovea Web — offscreen.ts — owns the persistent WebSocket connection to the
+ * local MCP bridge. Runs in a Chrome offscreen document, which (unlike the
+ * background service worker) is not suspended after ~30s idle, so the socket
+ * survives. Action requests are relayed to/from the service worker over
+ * chrome.runtime messaging, since only the SW has chrome.debugger/tabs access.
+ */
+
+const DEFAULT_WS_PORT = 8080;
+const RECONNECT_BASE_MS = 2000;
+const RECONNECT_MAX_MS = 30000;
+
+let ws: WebSocket | null = null;
+let reconnectDelay = RECONNECT_BASE_MS;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let wsPort = DEFAULT_WS_PORT;
+let wsToken: string | undefined;
+
+function log(...args: unknown[]): void { console.log('[Fovea Web Offscreen]', ...args); }
+
+function buildWsUrl(): string {
+  const base = `ws://127.0.0.1:${wsPort}`;
+  return wsToken ? `${base}?token=${encodeURIComponent(wsToken)}` : base;
+}
+
+async function loadWsSettings(): Promise<void> {
+  try {
+    const stored = await chrome.storage.local.get(['wsPort', 'wsToken']);
+    if (typeof stored['wsPort'] === 'number' && stored['wsPort'] > 0 && stored['wsPort'] < 65536) wsPort = stored['wsPort'];
+    wsToken = typeof stored['wsToken'] === 'string' && stored['wsToken'] ? stored['wsToken'] : undefined;
+  } catch (e) { log('Failed to load WS settings, using defaults', e); }
+}
+
+function reportStatus(connected: boolean): void {
+  chrome.runtime.sendMessage({ type: 'FOVEA_WS_STATUS', connected }).catch(() => {});
+}
+
+function scheduleReconnect(): void {
+  if (reconnectTimer) return;
+  const delay = reconnectDelay;
+  reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
+  reconnectTimer = setTimeout(() => { reconnectTimer = undefined; connectWebSocket(); }, delay);
+}
+
+function connectWebSocket(): void {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  const url = buildWsUrl();
+  log(`Connecting to ws://127.0.0.1:${wsPort} ${wsToken ? '(token protected)' : ''} ...`);
+  try {
+    ws = new WebSocket(url);
+  } catch (e) { log('WS construct failed', e); scheduleReconnect(); return; }
+  ws.onopen = () => { log('WebSocket connected'); reconnectDelay = RECONNECT_BASE_MS; reportStatus(true); };
+  ws.onmessage = async (event: MessageEvent) => {
+    let req: { id: string; action: string; params?: Record<string, unknown> };
+    try { req = JSON.parse(event.data as string); } catch { log('Invalid JSON', event.data); return; }
+    let response: unknown;
+    try {
+      response = await chrome.runtime.sendMessage({ type: 'FOVEA_WS_ACTION', payload: req });
+    } catch (err) {
+      response = { id: req.id, success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    try { ws?.send(JSON.stringify(response)); } catch (e) { log('Failed to send response', e); }
+  };
+  ws.onclose = () => { log('WebSocket closed'); ws = null; reportStatus(false); scheduleReconnect(); };
+  ws.onerror = () => { log('WebSocket error'); };
+}
+
+chrome.runtime.onMessage.addListener((msg: Record<string, unknown>) => {
+  if (msg['type'] === 'FOVEA_RECONNECT') {
+    loadWsSettings().then(() => {
+      if (ws) { try { ws.close(); } catch {} ws = null; }
+      reconnectDelay = RECONNECT_BASE_MS;
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = undefined; }
+      connectWebSocket();
+    });
+  }
+  return false;
+});
+
+loadWsSettings().then(connectWebSocket);
