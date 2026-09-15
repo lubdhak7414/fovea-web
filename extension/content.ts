@@ -278,7 +278,7 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
         case 'PRESS_KEY': {
           const key = msg['key'] as string;
           const selector = msg['selector'] as string | undefined;
-          if (selector) queryElement(selector)?.dispatchEvent(new Event('focus'));
+          if (selector) (queryElement(selector) as HTMLElement | null)?.focus();
           const target = selector ? queryElement(selector) ?? document.activeElement ?? document.body : document.activeElement ?? document.body;
           const evInit: KeyboardEventInit = { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, bubbles: true, cancelable: true };
           const mods = msg['modifiers'] as string[] | undefined;

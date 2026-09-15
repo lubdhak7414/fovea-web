@@ -146,6 +146,7 @@ export function formatLayoutAsText(summary: LayoutSummary): string {
 
 export interface DomSnapshotForAudit {
   viewportWidth: number;
+  viewportHeight?: number;
   scrollWidth: number;
   hasMetaViewport: boolean;
   metaViewportContent: string | null;
@@ -257,9 +258,7 @@ export function auditBreakpoint(
     seenBoxes.push({ selector: el.selector, box: el.box });
   }
 
-  // Height is viewport height; snapshot doesn't carry it, use vw as fallback width already, height approximated via viewport
-  // Caller should pass viewportHeight if needed; keep backward compat but fix always-zero bug
-  const vh = (snapshot as unknown as { viewportHeight?: number }).viewportHeight ?? 0;
+  const vh = snapshot.viewportHeight ?? 0;
   return { device: deviceName, width: vw, height: vh, hasOverflow, issues };
 }
 
