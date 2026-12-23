@@ -463,15 +463,17 @@ async function handleAuditResponsive(req: WSRequestMessage): Promise<WSResponseM
         }
       }
       let screenshotBase64: string | undefined;
+      let screenshotOmitted: string | undefined;
       if (includeScreenshots) {
         try {
           const scr = await sendCDP(tabId, 'Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
           const data = scr['data'] as string | undefined;
           // Drop huge screenshots: a truncated PNG is corrupt
           if (data && data.length <= 4_000_000) screenshotBase64 = data;
+          else if (data) screenshotOmitted = 'larger than 4 MB; use capture_mobile_layout for this device';
         } catch {}
       }
-      breakpoints.push({ device, width: vw, height: vh, hasOverflow: scrollWidth > vw + 1, issues, ...(screenshotBase64 ? { screenshotBase64 } : {}) });
+      breakpoints.push({ device, width: vw, height: vh, hasOverflow: scrollWidth > vw + 1, issues, ...(screenshotBase64 ? { screenshotBase64 } : {}), ...(screenshotOmitted ? { screenshotOmitted } : {}) });
     }
   } finally {
     try { await sendCDP(tabId, 'Emulation.clearDeviceMetricsOverride'); } catch {}
