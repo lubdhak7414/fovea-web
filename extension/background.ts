@@ -218,9 +218,9 @@ async function handleCaptureMobile(req: WSRequestMessage): Promise<WSResponseMes
     if (touch !== undefined) metrics['touch'] = touch;
     await sendCDP(tabId, 'Emulation.setDeviceMetricsOverride', metrics);
     if (userAgent) await sendCDP(tabId, 'Emulation.setUserAgentOverride', { userAgent });
-    else if (mobile) await sendCDP(tabId, 'Emulation.setTouchEmulationEnabled', { enabled: true });
+    if (touch ?? mobile) await sendCDP(tabId, 'Emulation.setTouchEmulationEnabled', { enabled: true });
     await new Promise((r) => setTimeout(r, 400));
-    const screenshotResult = await sendCDP(tabId, 'Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+    const screenshotResult = await sendCDP(tabId, 'Page.captureScreenshot', { format: 'png', captureBeyondViewport: (p['fullPage'] as boolean) ?? true });
     const data = screenshotResult['data'] as string | undefined;
     if (!data) throw new Error(JSON.stringify({ error: 'SCREENSHOT_FAILED' }));
     return { id: req.id, success: true, data: { screenshotBase64: data, dimensions: { width, height } } };
