@@ -252,7 +252,7 @@ async function handleClickElement(req: WSRequestMessage): Promise<WSResponseMess
   const results = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
     func: (sel: string) => {
-      const el = document.querySelector(sel) ?? ((): Element | null => { try { const r = document.evaluate(sel, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null); return r.singleNodeValue as Element | null; } catch { return null; } })();
+      const el = ((): Element | null => { try { return document.querySelector(sel); } catch { return null; } })() ?? ((): Element | null => { try { const r = document.evaluate(sel, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null); return r.singleNodeValue as Element | null; } catch { return null; } })();
       if (!el) return { clicked: false, error: 'ELEMENT_NOT_FOUND' };
       const rect = el.getBoundingClientRect();
       (el as HTMLElement).click();

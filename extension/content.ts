@@ -49,7 +49,9 @@ const MAX_BUFFER = 500;
 // DOM helpers
 // ---------------------------------------------------------------------------
 function queryElement(selector: string): Element | null {
-  let el: Element | null = document.querySelector(selector);
+  let el: Element | null = null;
+  // querySelector throws on XPath syntax, so it must not abort the XPath fallback
+  try { el = document.querySelector(selector); } catch {}
   if (!el) {
     try {
       const r = document.evaluate(selector, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
