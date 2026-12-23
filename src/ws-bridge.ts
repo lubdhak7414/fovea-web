@@ -14,7 +14,7 @@ export class WSBridge {
   private extensionSocket: WebSocket | null = null;
   private pendingRequests = new Map<
     string,
-    { resolve: (v: WSResponseMessage) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
+    { resolve: (v: WSResponseMessage) => void; reject: (e: Error) => void; timer: NodeJS.Timeout; socket: WebSocket }
   >();
   private port: number;
   private token: string | undefined;
@@ -33,6 +33,14 @@ export class WSBridge {
         port: this.port,
         host: '127.0.0.1',
         verifyClient: (info, cb) => {
+          // Browsers always send Origin on WebSocket handshakes. Without this check any web
+          // page could connect to localhost, pose as the extension and receive every command.
+          // Non-browser local clients send no Origin.
+          const origin = info.req.headers.origin;
+          if (origin !== undefined && !/^(chrome|moz)-extension:\/\//.test(origin)) {
+            console.error('[WSBridge] Rejected client: origin not allowed', origin);
+            return cb(false, 403, 'Forbidden');
+          }
           if (!this.token) return cb(true);
           try {
             const url = new URL(info.req.url ?? '/', `http://${info.req.headers.host}`);
@@ -85,7 +93,9 @@ export class WSBridge {
       ws.on('close', () => {
         console.error('[WSBridge] Extension disconnected');
         if (this.extensionSocket === ws) this.extensionSocket = null;
+        // A replaced socket closes late; only fail the requests that were sent over it.
         for (const [id, pending] of this.pendingRequests) {
+          if (pending.socket !== ws) continue;
           clearTimeout(pending.timer);
           pending.reject(new Error(JSON.stringify({ error: 'EXTENSION_DISCONNECTED', id })));
           this.pendingRequests.delete(id);
@@ -129,10 +139,11 @@ export class WSBridge {
         reject(new Error(JSON.stringify({ error: 'TIMEOUT', message: 'Bridge request timed out', id: message.id })));
       }, timeoutMs);
 
-      this.pendingRequests.set(message.id, { resolve, reject, timer });
+      const socket = this.extensionSocket!;
+      this.pendingRequests.set(message.id, { resolve, reject, timer, socket });
 
       const payload = JSON.stringify(message);
-      this.extensionSocket!.send(payload, (err?: Error) => {
+      socket.send(payload, (err?: Error) => {
         if (err) {
           clearTimeout(timer);
           this.pendingRequests.delete(message.id);

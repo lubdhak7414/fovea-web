@@ -46,6 +46,40 @@ describe('MCP WebSocket Bridge Tests', () => {
     ).rejects.toThrow();
   });
 
+  const connect = (origin?: string) =>
+    new Promise<WebSocket>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${bridge.getPort()}`, origin ? { origin } : {});
+      ws.on('open', () => resolve(ws));
+      ws.on('error', reject);
+    });
+
+  it('rejects web page origins and accepts extension origins', async () => {
+    for (const origin of ['https://evil.example', 'http://localhost:3000', 'null']) {
+      await expect(connect(origin)).rejects.toThrow('403');
+    }
+    expect(bridge.isConnected()).toBe(false);
+    for (const origin of ['chrome-extension://abcdefgh', 'moz-extension://1234-5678']) {
+      (await connect(origin)).close();
+    }
+  });
+
+  it('does not fail requests on the new socket when a replaced socket closes', async () => {
+    const first = await connect();
+    const firstClosed = new Promise((r) => first.on('close', r));
+    // Keep the old socket from completing its close handshake until the request is in flight
+    first.pause();
+    const second = await connect();
+    second.on('message', (raw) => {
+      const { id } = JSON.parse(raw.toString());
+      setTimeout(() => second.send(JSON.stringify({ id, success: true })), 100);
+    });
+    const request = bridge.sendCommand({ id: 'after_replace', action: 'TABS_LIST' }, 1000);
+    first.resume();
+    await firstClosed;
+    await expect(request).resolves.toMatchObject({ success: true });
+    second.close();
+  });
+
   it('reports disconnected status initially', () => {
     expect(bridge.isConnected()).toBe(false);
   });
