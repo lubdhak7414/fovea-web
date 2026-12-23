@@ -281,8 +281,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             md = formatAuditAsMarkdown(audit as unknown as never);
           } catch {}
         }
-        const text = md ? `${md}\n\n---\nRaw JSON:\n${JSON.stringify(res.data, null, 2)}` : JSON.stringify(res.data, null, 2);
-        return { content: [{ type: 'text', text }] };
+        // Screenshots go out as image blocks; inline base64 text would flood the model's context
+        const images: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [];
+        const json = JSON.stringify(res.data, (key, value) => (key === 'screenshotBase64' ? undefined : value), 2);
+        for (const bp of (audit?.breakpoints ?? []) as Array<{ device: string; screenshotBase64?: string }>) {
+          if (!bp.screenshotBase64) continue;
+          images.push({ type: 'text', text: `— ${bp.device}` }, { type: 'image', data: bp.screenshotBase64, mimeType: 'image/png' });
+        }
+        const text = md ? `${md}\n\n---\nRaw JSON:\n${json}` : json;
+        return { content: [{ type: 'text', text }, ...images] };
       }
 
       case 'screenshot_matrix': {

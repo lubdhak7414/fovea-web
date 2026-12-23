@@ -466,9 +466,9 @@ async function handleAuditResponsive(req: WSRequestMessage): Promise<WSResponseM
       if (includeScreenshots) {
         try {
           const scr = await sendCDP(tabId, 'Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
-          screenshotBase64 = scr['data'] as string;
-          // Truncate huge screenshots to avoid OOM (5*3MB)
-          if (screenshotBase64 && screenshotBase64.length > 4_000_000) screenshotBase64 = screenshotBase64.slice(0, 4_000_000);
+          const data = scr['data'] as string | undefined;
+          // Drop huge screenshots: a truncated PNG is corrupt
+          if (data && data.length <= 4_000_000) screenshotBase64 = data;
         } catch {}
       }
       breakpoints.push({ device, width: vw, height: vh, hasOverflow: scrollWidth > vw + 1, issues, ...(screenshotBase64 ? { screenshotBase64 } : {}) });
