@@ -51,6 +51,8 @@ function connectWebSocket(): void {
   try {
     ws = new WebSocket(url);
   } catch (e) { log('WS construct failed', e); scheduleReconnect(); return; }
+  // close() is asynchronous: a replaced socket's events must not clobber the new one
+  const socket = ws;
   ws.onopen = () => { log('WebSocket connected'); reconnectDelay = RECONNECT_BASE_MS; reportStatus(true); };
   ws.onmessage = async (event: MessageEvent) => {
     let req: { id: string; action: string; params?: Record<string, unknown> };
@@ -61,13 +63,17 @@ function connectWebSocket(): void {
     } catch (err) {
       response = { id: req.id, success: false, error: err instanceof Error ? err.message : String(err) };
     }
-    try { ws?.send(JSON.stringify(response)); } catch (e) { log('Failed to send response', e); }
+    try { socket.send(JSON.stringify(response)); } catch (e) { log('Failed to send response', e); }
   };
-  ws.onclose = () => { log('WebSocket closed'); ws = null; reportStatus(false); scheduleReconnect(); };
+  ws.onclose = () => { if (ws !== socket) return; log('WebSocket closed'); ws = null; reportStatus(false); scheduleReconnect(); };
   ws.onerror = () => { log('WebSocket error'); };
 }
 
-chrome.runtime.onMessage.addListener((msg: Record<string, unknown>) => {
+chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sendResponse) => {
+  if (msg['type'] === 'FOVEA_QUERY_STATUS') {
+    sendResponse({ connected: ws !== null && ws.readyState === WebSocket.OPEN });
+    return false;
+  }
   if (msg['type'] === 'FOVEA_RECONNECT') {
     loadWsSettings().then(() => {
       if (ws) { try { ws.close(); } catch {} ws = null; }

@@ -88,6 +88,8 @@ function connectWebSocket(): void {
   try {
     ws = new WebSocket(url);
   } catch (e) { log('WS construct failed', e); scheduleReconnectAlarm(); return; }
+  // close() is asynchronous: a replaced socket's events must not clobber the new one
+  const socket = ws;
   ws.onopen = () => { log('WebSocket connected'); reconnectDelay = RECONNECT_BASE_MS; wsConnected = true; updateBadge(true); };
   ws.onmessage = async (event: MessageEvent) => {
     let req: WSRequestMessage;
@@ -98,9 +100,9 @@ function connectWebSocket(): void {
       const msg = err instanceof Error ? err.message : String(err);
       response = { id: req.id, success: false, error: msg };
     }
-    try { ws?.send(JSON.stringify(response)); } catch (e) { log('Failed to send response', e); }
+    try { socket.send(JSON.stringify(response)); } catch (e) { log('Failed to send response', e); }
   };
-  ws.onclose = () => { log('WebSocket closed'); ws = null; wsConnected = false; updateBadge(false); scheduleReconnectAlarm(); };
+  ws.onclose = () => { if (ws !== socket) return; log('WebSocket closed'); ws = null; wsConnected = false; updateBadge(false); scheduleReconnectAlarm(); };
   ws.onerror = () => { log('WebSocket error'); };
 }
 
@@ -558,7 +560,15 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
     return true;
   }
   if (msg['type'] === 'GET_WS_STATUS') {
-    sendResponse({ connected: HAS_OFFSCREEN ? wsConnected : ws !== null && ws.readyState === WebSocket.OPEN });
+    if (HAS_OFFSCREEN) {
+      // wsConnected is lost when the service worker restarts, so ask the socket's owner
+      chrome.runtime.sendMessage({ type: 'FOVEA_QUERY_STATUS' })
+        .then((r?: { connected?: boolean }) => { wsConnected = !!r?.connected; })
+        .catch(() => { wsConnected = false; })
+        .finally(() => { updateBadge(wsConnected); sendResponse({ connected: wsConnected }); });
+      return true;
+    }
+    sendResponse({ connected: ws !== null && ws.readyState === WebSocket.OPEN });
     return true;
   }
   if (msg['type'] === 'RECONNECT_WS') {
