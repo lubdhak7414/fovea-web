@@ -162,7 +162,9 @@ const ACTION_TIMEOUT_MS: Record<string, number> = {
 };
 async function bridgeCall(action: string, params?: Record<string, unknown>) {
   const wsReq: WSRequestMessage = { id: randomUUID(), action: action as never, params };
-  const timeout = ACTION_TIMEOUT_MS[action] ?? undefined;
+  let timeout = ACTION_TIMEOUT_MS[action];
+  // The bridge must outlast the caller's own navigation timeout
+  if (action === 'NAVIGATE' && typeof params?.['timeoutMs'] === 'number') timeout = params['timeoutMs'] + 5_000;
   return bridge.sendCommand(wsReq, timeout);
 }
 

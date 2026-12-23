@@ -290,7 +290,6 @@ async function handleNavigate(req: WSRequestMessage): Promise<WSResponseMessage>
   if (!url) throw new Error(JSON.stringify({ error: 'MISSING_URL' }));
   const tab = await getActiveTab();
   if (!tab.id) throw new Error(JSON.stringify({ error: 'NO_ACTIVE_TAB' }));
-  await chrome.tabs.update(tab.id, { url });
   const timeoutMs = (req.params?.['timeoutMs'] as number) ?? 15000;
   let timer: number | undefined;
   let listener: ((tid: number, info: chrome.tabs.TabChangeInfo) => void) | undefined;
@@ -301,9 +300,12 @@ async function handleNavigate(req: WSRequestMessage): Promise<WSResponseMessage>
         if (tid === tab.id && info.status === 'complete') resolve();
       };
       chrome.tabs.onUpdated.addListener(listener);
+      // Start navigating only once listening, so a fast load cannot be missed
+      chrome.tabs.update(tab.id!, { url }).catch(reject);
     });
   } catch (e) {
     // Timeout is not fatal — return current tab state with warning
+    if (!(e instanceof Error && e.message.includes('NAVIGATION_TIMEOUT'))) throw e;
     log('Navigate timeout', e);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
