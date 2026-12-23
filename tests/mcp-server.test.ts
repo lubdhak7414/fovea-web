@@ -69,14 +69,16 @@ describe('MCP WebSocket Bridge Tests', () => {
     // Keep the old socket from completing its close handshake until the request is in flight
     first.pause();
     const second = await connect();
-    second.on('message', (raw) => {
-      const { id } = JSON.parse(raw.toString());
-      setTimeout(() => second.send(JSON.stringify({ id, success: true })), 100);
-    });
+    const received = new Promise<string>((r) => second.on('message', (raw) => r(JSON.parse(raw.toString()).id)));
     const request = bridge.sendCommand({ id: 'after_replace', action: 'TABS_LIST' }, 1000);
+    const outcome = request.catch((e: Error) => e);
+    const id = await received;
     first.resume();
     await firstClosed;
-    await expect(request).resolves.toMatchObject({ success: true });
+    // Reply only after the bridge has had time to process the old socket's close
+    await new Promise((r) => setTimeout(r, 100));
+    second.send(JSON.stringify({ id, success: true }));
+    await expect(outcome).resolves.toMatchObject({ success: true });
     second.close();
   });
 
