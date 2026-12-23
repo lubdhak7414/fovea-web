@@ -422,6 +422,8 @@ async function handleAuditResponsive(req: WSRequestMessage): Promise<WSResponseM
   const tab = await getActiveTab(); const tabId = tab.id!;
   const url = tab.url ?? 'unknown';
   const breakpoints: Array<Record<string, unknown>> = [];
+  // MCP SDK clients drop the connection on a message over 10 MB, so cap the total
+  let screenshotBudget = 8_000_000;
 
   await attachDebugger(tabId);
   try {
@@ -469,8 +471,10 @@ async function handleAuditResponsive(req: WSRequestMessage): Promise<WSResponseM
           const scr = await sendCDP(tabId, 'Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
           const data = scr['data'] as string | undefined;
           // Drop huge screenshots: a truncated PNG is corrupt
-          if (data && data.length <= 4_000_000) screenshotBase64 = data;
-          else if (data) screenshotOmitted = 'larger than 4 MB; use capture_mobile_layout for this device';
+          if (data && data.length <= Math.min(4_000_000, screenshotBudget)) {
+            screenshotBase64 = data;
+            screenshotBudget -= data.length;
+          } else if (data) screenshotOmitted = 'too large to include; audit fewer devices or a shorter page';
         } catch {}
       }
       breakpoints.push({ device, width: vw, height: vh, hasOverflow: scrollWidth > vw + 1, issues, ...(screenshotBase64 ? { screenshotBase64 } : {}), ...(screenshotOmitted ? { screenshotOmitted } : {}) });
