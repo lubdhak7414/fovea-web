@@ -271,7 +271,7 @@ async function handleScroll(req: WSRequestMessage): Promise<WSResponseMessage> {
   const amount = req.params?.['amount'] as number | undefined;
   await chrome.scripting.executeScript({
     target: { tabId: tab.id },
-    func: (dir: string, amt: number | undefined) => {
+    func: (dir: string, amt: number | null) => {
       const h = amt ?? window.innerHeight;
       switch (dir) {
         case 'up': window.scrollBy({ top: -h, behavior: 'smooth' }); break;
@@ -280,7 +280,8 @@ async function handleScroll(req: WSRequestMessage): Promise<WSResponseMessage> {
         case 'bottom': window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }); break;
       }
     },
-    args: [direction, amount],
+    // Chrome refuses undefined in args; null falls through to the `??` default
+    args: [direction, amount ?? null],
   });
   return { id: req.id, success: true, data: { direction, amount } };
 }
