@@ -260,8 +260,9 @@ async function handleClickElement(req: WSRequestMessage): Promise<WSResponseMess
   const selector = req.params?.['selector'] as string | undefined;
   if (!selector) throw new Error(JSON.stringify({ error: 'MISSING_SELECTOR' }));
   const tab = await getActiveTab(); if (!tab.id) throw new Error(JSON.stringify({ error: 'NO_ACTIVE_TAB' }));
-  const results = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
+  const deadline = Date.now() + ((req.params?.['timeoutMs'] as number | undefined) ?? 5000);
+  const attempt = () => chrome.scripting.executeScript({
+    target: { tabId: tab.id! },
     func: (sel: string) => {
       const el = ((): Element | null => { try { return document.querySelector(sel); } catch { return null; } })() ?? ((): Element | null => { try { const r = document.evaluate(sel, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null); return r.singleNodeValue as Element | null; } catch { return null; } })();
       if (!el) return { clicked: false, error: 'ELEMENT_NOT_FOUND' };
@@ -271,7 +272,12 @@ async function handleClickElement(req: WSRequestMessage): Promise<WSResponseMess
     },
     args: [selector],
   });
-  const r = results?.[0]?.result as Record<string, unknown> | undefined;
+  let r: Record<string, unknown> | undefined;
+  for (;;) {
+    r = (await attempt())?.[0]?.result as Record<string, unknown> | undefined;
+    if (r?.['clicked'] === true || Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
   if (!r || r['clicked'] !== true) return { id: req.id, success: false, error: JSON.stringify({ error: 'ELEMENT_NOT_FOUND', selector }) };
   return { id: req.id, success: true, data: r as Record<string, unknown> };
 }

@@ -181,6 +181,7 @@ async function sendNow(action: string, params?: Record<string, unknown>) {
   let timeout = ACTION_TIMEOUT_MS[action];
   // The bridge must outlast the caller's own navigation timeout
   if (action === 'NAVIGATE' && typeof params?.['timeoutMs'] === 'number') timeout = params['timeoutMs'] + 5_000;
+  if (action === 'CLICK_ELEMENT' && typeof params?.['timeoutMs'] === 'number') timeout = params['timeoutMs'] + 5_000;
   if (action === 'TYPE_TEXT') {
     const plan = typingPlan(String(params?.['text'] ?? '').length, Number(params?.['delayMs'] ?? 20));
     wsReq.params = { ...params, delayMs: plan.delayMs };
