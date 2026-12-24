@@ -217,8 +217,10 @@ function doSwipe(direction: 'up' | 'down' | 'left' | 'right', distance: number, 
     case 'right': dx = distance; break;
   }
   const startX = cx, startY = cy, endX = cx + dx, endY = cy + dy;
+  // One identifier for the whole gesture, so libraries can follow the finger
+  const identifier = Date.now();
   function dispatchTouch(type: string, x: number, y: number) {
-    const touch = new Touch({ identifier: Date.now(), target: target as EventTarget, clientX: x, clientY: y, radiusX: 1, radiusY: 1, force: 1 } as TouchInit);
+    const touch = new Touch({ identifier, target: target as EventTarget, clientX: x, clientY: y, radiusX: 1, radiusY: 1, force: 1 } as TouchInit);
     const ev = new TouchEvent(type, { touches: type === 'touchend' ? [] : [touch], targetTouches: type === 'touchend' ? [] : [touch], changedTouches: [touch], bubbles: true, cancelable: true });
     (target as HTMLElement).dispatchEvent(ev);
   }
@@ -234,7 +236,8 @@ function doSwipe(direction: 'up' | 'down' | 'left' | 'right', distance: number, 
     (target as HTMLElement).dispatchEvent(new PointerEvent('pointerup', { clientX: endX, clientY: endY, bubbles: true }));
   }
   // Also scroll as visual effect
-  window.scrollBy({ left: dx * 0.5, top: dy * 0.5, behavior: 'smooth' });
+  // Content follows the finger, so the page scrolls the opposite way
+  window.scrollBy({ left: -dx * 0.5, top: -dy * 0.5, behavior: 'smooth' });
   return { direction, distance, durationMs };
 }
 
