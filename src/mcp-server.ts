@@ -374,6 +374,9 @@ async function main(): Promise<void> {
   const shutdown = () => { console.error('[MCP Server] Shutting down'); bridge.close(); process.exit(0); };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  // A client that crashes sends no signal; without this the server keeps the port
+  process.stdin.on('end', shutdown);
+  process.stdin.on('close', shutdown);
 }
 
 main().catch((err) => { console.error('[MCP Server] Fatal:', err); process.exit(1); });
