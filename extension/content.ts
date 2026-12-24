@@ -20,36 +20,24 @@ export interface ElementBounds {
 type LogEntry = { level: 'log' | 'info' | 'warn' | 'error' | 'debug'; text: string; timestamp: number };
 const consoleBuffer: LogEntry[] = [];
 const MAX_BUFFER = 500;
-(function installConsoleHook() {
-  const levels: Array<'log' | 'info' | 'warn' | 'error' | 'debug'> = ['log', 'info', 'warn', 'error', 'debug'];
-  for (const lvl of levels) {
-    const orig = console[lvl].bind(console) as (...args: unknown[]) => void;
-    // @ts-ignore
-    console[lvl] = (...args: unknown[]) => {
-      try {
-        const text = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
-        consoleBuffer.push({ level: lvl, text: text.slice(0, 2000), timestamp: Date.now() });
-        if (consoleBuffer.length > MAX_BUFFER) consoleBuffer.shift();
-      } catch {}
-      orig(...args);
-    };
-  }
-  window.addEventListener('error', (e) => {
-    consoleBuffer.push({ level: 'error', text: `${e.message} @ ${e.filename}:${e.lineno}`, timestamp: Date.now() });
+// console-hook.ts captures in the page's world. Page scripts can forge these events,
+// so entries are untrusted text.
+document.addEventListener('__fovea_console__', (e) => {
+  try {
+    const { level, text, timestamp } = JSON.parse(String((e as CustomEvent).detail)) as LogEntry;
+    if (!['log', 'info', 'warn', 'error', 'debug'].includes(level)) return;
+    consoleBuffer.push({ level, text: String(text).slice(0, 2000), timestamp: Number(timestamp) });
     if (consoleBuffer.length > MAX_BUFFER) consoleBuffer.shift();
-  });
-  window.addEventListener('unhandledrejection', (e) => {
-    const text = e.reason ? String(e.reason) : 'Unhandled rejection';
-    consoleBuffer.push({ level: 'error', text, timestamp: Date.now() });
-    if (consoleBuffer.length > MAX_BUFFER) consoleBuffer.shift();
-  });
-})();
+  } catch {}
+});
 
 // ---------------------------------------------------------------------------
 // DOM helpers
 // ---------------------------------------------------------------------------
 function queryElement(selector: string): Element | null {
-  let el: Element | null = document.querySelector(selector);
+  let el: Element | null = null;
+  // querySelector throws on XPath syntax, so it must not abort the XPath fallback
+  try { el = document.querySelector(selector); } catch {}
   if (!el) {
     try {
       const r = document.evaluate(selector, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
@@ -66,6 +54,16 @@ function getElementBounds(selector: string): ElementBounds | null {
   const style = window.getComputedStyle(el as Element);
   const visible = style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
   return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, visible, tag: el.tagName.toLowerCase(), selector };
+}
+
+function sameValue(type: string, actual: string, expected: string): boolean {
+  if (actual === expected) return true;
+  if (actual === '') return false;
+  if (type === 'color') return actual === expected.toLowerCase();
+  if (type === 'range') return Number(actual) === Number(expected);
+  // The browser normalises datetime-local, e.g. a space becomes "T"
+  if (type === 'datetime-local') return Date.parse(actual) === Date.parse(expected.replace(' ', 'T'));
+  return false;
 }
 
 function smoothScrollTo(options: { top?: number; left?: number; behavior?: ScrollBehavior }): void {
@@ -151,8 +149,9 @@ function collectAuditSnapshot(checkTapTargets: boolean) {
   const elements: Array<{ selector: string; tag: string; box: { x: number; y: number; width: number; height: number }; computedWidth: string; computedPosition: string; isFixedWidth: boolean; isInteractive: boolean }> = [];
   const all = document.querySelectorAll('*');
   let count = 0;
+  let truncated = false;
   for (const el of Array.from(all)) {
-    if (count > 300) break;
+    if (count > 300) { truncated = true; break; }
     const rect = (el as HTMLElement).getBoundingClientRect();
     // Skip invisible / tiny
     if (rect.width === 0 && rect.height === 0) continue;
@@ -188,6 +187,7 @@ function collectAuditSnapshot(checkTapTargets: boolean) {
     hasMetaViewport: !!meta,
     metaViewportContent: meta?.getAttribute('content') ?? null,
     elements,
+    truncated,
   };
 }
 
@@ -205,8 +205,10 @@ function doSwipe(direction: 'up' | 'down' | 'left' | 'right', distance: number, 
     case 'right': dx = distance; break;
   }
   const startX = cx, startY = cy, endX = cx + dx, endY = cy + dy;
+  // One identifier for the whole gesture, so libraries can follow the finger
+  const identifier = Date.now();
   function dispatchTouch(type: string, x: number, y: number) {
-    const touch = new Touch({ identifier: Date.now(), target: target as EventTarget, clientX: x, clientY: y, radiusX: 1, radiusY: 1, force: 1 } as TouchInit);
+    const touch = new Touch({ identifier, target: target as EventTarget, clientX: x, clientY: y, radiusX: 1, radiusY: 1, force: 1 } as TouchInit);
     const ev = new TouchEvent(type, { touches: type === 'touchend' ? [] : [touch], targetTouches: type === 'touchend' ? [] : [touch], changedTouches: [touch], bubbles: true, cancelable: true });
     (target as HTMLElement).dispatchEvent(ev);
   }
@@ -222,7 +224,8 @@ function doSwipe(direction: 'up' | 'down' | 'left' | 'right', distance: number, 
     (target as HTMLElement).dispatchEvent(new PointerEvent('pointerup', { clientX: endX, clientY: endY, bubbles: true }));
   }
   // Also scroll as visual effect
-  window.scrollBy({ left: dx * 0.5, top: dy * 0.5, behavior: 'smooth' });
+  // Content follows the finger, so the page scrolls the opposite way
+  window.scrollBy({ left: -dx * 0.5, top: -dy * 0.5, behavior: 'smooth' });
   return { direction, distance, durationMs };
 }
 
@@ -255,31 +258,63 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
             else if (isContentEditable) el.textContent = '';
             el.dispatchEvent(new Event('input', { bubbles: true }));
           }
-          // Simulate typing with delay
-          for (const ch of text) {
-            if ('value' in el) (el as HTMLInputElement).value += ch;
-            else if (isContentEditable) el.textContent = (el.textContent ?? '') + ch;
-            el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
-            el.dispatchEvent(new KeyboardEvent('keypress', { key: ch, bubbles: true }));
+          const input = el as HTMLInputElement;
+          const type = el instanceof HTMLInputElement ? el.type : '';
+          // These reject partial values, so they can only be set in one step
+          const atOnce = ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(type);
+          const base = 'value' in el ? input.value : '';
+          if (atOnce) {
+            input.value = text;
             el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
-            if (delayMs > 0) await new Promise((r) => setTimeout(r, Math.min(delayMs, 100)));
+          } else {
+            // Simulate typing with delay
+            let typed = '';
+            for (const ch of text) {
+              typed += ch;
+              // A number field blanks values such as "1." or "-", so rewrite the whole prefix
+              if (type === 'number') input.value = base + typed;
+              else if ('value' in el) input.value += ch;
+              else if (isContentEditable) el.textContent = (el.textContent ?? '') + ch;
+              el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
+              el.dispatchEvent(new KeyboardEvent('keypress', { key: ch, bubbles: true }));
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
+              if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+            }
           }
           el.dispatchEvent(new Event('change', { bubbles: true }));
-          if (submit) {
-            el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-            // Also try form submit if inside form
-            const form = (el as HTMLElement).closest('form');
-            if (form) form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+          if (atOnce || type === 'number') {
+            const expected = atOnce ? text : base + text;
+            if (!sameValue(type, input.value, expected)) {
+              sendResponse({ error: 'VALUE_REJECTED', selector, expected, value: input.value });
+              break;
+            }
           }
-          sendResponse({ success: true, selector, typed: text.length });
+          let submitted: boolean | undefined;
+          if (submit) {
+            submitted = false;
+            const proceed = el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+            const form = input.form ?? el.closest('form');
+            if (proceed && form) {
+              const button = form.querySelector<HTMLButtonElement | HTMLInputElement>('button:not([type]), button[type="submit"], input[type="submit"], input[type="image"]');
+              if (!button?.disabled) {
+                submitted = form.noValidate || !form.matches(':invalid');
+                form.requestSubmit(button ?? undefined);
+              }
+            }
+          }
+          // Report what the field holds when the page or browser changed it (never for passwords)
+          const changed = !atOnce && type !== 'password' && 'value' in el && input.value !== base + text;
+          sendResponse({ success: true, selector, typed: text.length, delayMs, ...(submitted === undefined ? {} : { submitted }), ...(changed ? { value: input.value } : {}) });
           break;
         }
         case 'PRESS_KEY': {
           const key = msg['key'] as string;
           const selector = msg['selector'] as string | undefined;
-          if (selector) queryElement(selector)?.dispatchEvent(new Event('focus'));
-          const target = selector ? queryElement(selector) ?? document.activeElement ?? document.body : document.activeElement ?? document.body;
+          const found = selector ? queryElement(selector) : null;
+          if (selector && !found) { sendResponse({ error: 'ELEMENT_NOT_FOUND', selector }); break; }
+          (found as HTMLElement | null)?.focus();
+          const target = found ?? document.activeElement ?? document.body;
           const evInit: KeyboardEventInit = { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, bubbles: true, cancelable: true };
           const mods = msg['modifiers'] as string[] | undefined;
           if (mods?.includes('Alt')) evInit.altKey = true;

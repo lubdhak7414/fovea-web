@@ -28,6 +28,8 @@ import {
   SwipeSchema,
   TabsSchema,
 } from './tools.js';
+import { typingPlan, limitContent, pngSize } from './limits.js';
+import type { ContentBlock } from './limits.js';
 
 const rawPort = process.env.WS_PORT ?? String(WS_DEFAULT_PORT);
 let WS_PORT = parseInt(rawPort, 10);
@@ -64,7 +66,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: 'get_accessibility_tree',
       description: 'Retrieves the Chrome accessibility tree for the active tab.',
-      inputSchema: { type: 'object', properties: { depth: { type: 'number', default: 5 } } },
+      inputSchema: { type: 'object', properties: { depth: { type: 'number', description: 'Max tree depth; full tree when omitted' } } },
     },
     {
       name: 'click_element',
@@ -79,7 +81,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: 'navigate',
       description: 'Navigates the active tab to a URL and waits for load.',
-      inputSchema: { type: 'object', properties: { url: { type: 'string' }, waitUntil: { type: 'string', enum: ['load', 'domcontentloaded', 'networkidle'], default: 'load' }, timeoutMs: { type: 'number', default: 15000 } }, required: ['url'] },
+      inputSchema: { type: 'object', properties: { url: { type: 'string' }, timeoutMs: { type: 'number', default: 15000 } }, required: ['url'] },
     },
     {
       name: 'type_text',
@@ -152,6 +154,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
   ],
 }));
 
+type ToolResult = { content: ContentBlock[]; isError?: boolean };
+
 // Per-action timeout: heavy ops need longer than 15s
 const ACTION_TIMEOUT_MS: Record<string, number> = {
   AUDIT_RESPONSIVE: 45_000,
@@ -160,14 +164,38 @@ const ACTION_TIMEOUT_MS: Record<string, number> = {
   NAVIGATE: 20_000,
   GET_A11Y_TREE: 20_000,
 };
-async function bridgeCall(action: string, params?: Record<string, unknown>) {
+// Calls share the active tab and its single debugger session, so running them side by
+// side detaches the debugger under each other. Queue here so a waiting call's bridge
+// timeout only starts once it is actually sent.
+let queue: Promise<unknown> = Promise.resolve();
+function bridgeCall(action: string, params?: Record<string, unknown>) {
+  // Listing tabs touches no page, so it stays usable while another call is stuck
+  if (action === 'TABS_LIST') return sendNow(action, params);
+  const run = queue.then(() => sendNow(action, params));
+  queue = run.catch(() => {});
+  return run;
+}
+
+async function sendNow(action: string, params?: Record<string, unknown>) {
   const wsReq: WSRequestMessage = { id: randomUUID(), action: action as never, params };
-  const timeout = ACTION_TIMEOUT_MS[action] ?? undefined;
+  let timeout = ACTION_TIMEOUT_MS[action];
+  // The bridge must outlast the caller's own navigation timeout
+  if (action === 'NAVIGATE' && typeof params?.['timeoutMs'] === 'number') timeout = params['timeoutMs'] + 5_000;
+  if (action === 'CLICK_ELEMENT' && typeof params?.['timeoutMs'] === 'number') timeout = params['timeoutMs'] + 5_000;
+  if (action === 'TYPE_TEXT') {
+    const plan = typingPlan(String(params?.['text'] ?? '').length, Number(params?.['delayMs'] ?? 20));
+    wsReq.params = { ...params, delayMs: plan.delayMs };
+    timeout = plan.timeoutMs;
+  }
   return bridge.sendCommand(wsReq, timeout);
 }
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
+  const result = await callTool(request.params);
+  return { ...result, content: limitContent(result.content) };
+});
+
+async function callTool({ name, arguments: args }: { name: string; arguments?: Record<string, unknown> }): Promise<ToolResult> {
 
   try {
     switch (name) {
@@ -187,14 +215,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
         const base64 = (res.data?.screenshotBase64 as string) ?? '';
         const cleanBase64 = base64.replace(/^data:image\/png;base64,/, '');
-        return { content: [{ type: 'text', text: `Screenshot captured: ${(res.data?.dimensions as { width: number; height: number })?.width ?? emulation.width}x${(res.data?.dimensions as { width: number; height: number })?.height ?? emulation.height}` }, ...(cleanBase64 ? [{ type: 'image' as const, data: cleanBase64, mimeType: 'image/png' }] : [])] };
+        const viewport = (res.data?.dimensions as { width: number; height: number } | undefined) ?? emulation;
+        const image = pngSize(cleanBase64);
+        const caption = image
+          ? `Screenshot captured: ${image.width}x${image.height} px (viewport ${viewport.width}x${viewport.height})`
+          : `Screenshot captured: viewport ${viewport.width}x${viewport.height}`;
+        return { content: [{ type: 'text', text: caption }, ...(cleanBase64 ? [{ type: 'image' as const, data: cleanBase64, mimeType: 'image/png' }] : [])] };
       }
 
       case 'get_accessibility_tree': {
         const input = GetA11yTreeSchema.parse(args ?? {});
         const res = await bridgeCall('GET_A11Y_TREE', { depth: input.depth });
         if (!res.success) return { content: [{ type: 'text', text: JSON.stringify({ error: res.error ?? 'A11Y_FAILED' }) }], isError: true };
-        return { content: [{ type: 'text', text: JSON.stringify(res.data?.accessibilityTree ?? res.data, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify(res.data?.accessibilityTree ?? res.data) }] };
       }
 
       case 'click_element': {
@@ -213,7 +246,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'navigate': {
         const input = NavigateSchema.parse(args);
-        const res = await bridgeCall('NAVIGATE', { url: input.url, waitUntil: input.waitUntil, timeoutMs: input.timeoutMs });
+        const res = await bridgeCall('NAVIGATE', { url: input.url, timeoutMs: input.timeoutMs });
         if (!res.success) return { content: [{ type: 'text', text: JSON.stringify({ error: res.error ?? 'NAVIGATE_FAILED' }) }], isError: true };
         return { content: [{ type: 'text', text: JSON.stringify({ success: true, ...res.data }) }] };
       }
@@ -278,9 +311,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           try {
             md = formatAuditAsMarkdown(audit as unknown as never);
           } catch {}
+          const partial = (audit.breakpoints as Array<{ device: string; elementsTruncated?: boolean }>).filter((b) => b.elementsTruncated).map((b) => b.device);
+          if (partial.length) md += `\n\nPartial check: only the first 301 visible elements were inspected on ${partial.join(', ')}.`;
         }
-        const text = md ? `${md}\n\n---\nRaw JSON:\n${JSON.stringify(res.data, null, 2)}` : JSON.stringify(res.data, null, 2);
-        return { content: [{ type: 'text', text }] };
+        // Screenshots go out as image blocks; inline base64 text would flood the model's context
+        const images: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [];
+        const json = JSON.stringify(res.data, (key, value) => (key === 'screenshotBase64' ? undefined : value), 2);
+        for (const bp of (audit?.breakpoints ?? []) as Array<{ device: string; screenshotBase64?: string }>) {
+          if (!bp.screenshotBase64) continue;
+          images.push({ type: 'text', text: `— ${bp.device}` }, { type: 'image', data: bp.screenshotBase64, mimeType: 'image/png' });
+        }
+        const text = md ? `${md}\n\n---\nRaw JSON:\n${json}` : json;
+        return { content: [{ type: 'text', text }, ...images] };
       }
 
       case 'screenshot_matrix': {
@@ -294,11 +336,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         for (const s of screenshots) {
           const clean = s.base64.replace(/^data:image\/png;base64,/, '');
           if (clean) {
-            content.push({ type: 'text', text: `— ${s.device} ${s.width}x${s.height}` });
+            const size = pngSize(clean);
+            content.push({ type: 'text', text: `— ${s.device} viewport ${s.width}x${s.height}${size ? `, image ${size.width}x${size.height} px` : ''}` });
             content.push({ type: 'image', data: clean, mimeType: 'image/png' });
           }
         }
-        return { content } as never;
+        return { content };
       }
 
       case 'swipe': {
@@ -330,7 +373,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     } catch {}
     return { content: [{ type: 'text', text: JSON.stringify({ error: 'TOOL_ERROR', message }) }], isError: true };
   }
-});
+}
 
 async function main(): Promise<void> {
   const transport = new StdioServerTransport();
@@ -340,6 +383,9 @@ async function main(): Promise<void> {
   const shutdown = () => { console.error('[MCP Server] Shutting down'); bridge.close(); process.exit(0); };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  // A client that crashes sends no signal; without this the server keeps the port
+  process.stdin.on('end', shutdown);
+  process.stdin.on('close', shutdown);
 }
 
 main().catch((err) => { console.error('[MCP Server] Fatal:', err); process.exit(1); });

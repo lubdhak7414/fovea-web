@@ -31,10 +31,11 @@
       <span id="status-dot" class="dot disconnected"></span>
       <span id="status-text">Disconnected</span>
     </div>
-    <span style="font-size:11px;color:#6b7280">:8080</span>
+    <input id="port-input" type="number" min="1" max="65535" value="8080" style="width:52px;font-size:11px;text-align:right;border:1px solid var(--border);border-radius:4px;padding:2px 4px;color:#374151">
   </div>
   <div class="meta" id="meta-text">Fovea Web bridge for MCP</div>
-  <button id="reconnect-btn" class="primary">↻ Reconnect WebSocket</button>
+  <input id="token-input" type="text" placeholder="Token (optional, matches FOVEA_TOKEN)" style="width:100%;margin-top:6px;font-size:11px;padding:5px 6px;border:1px solid var(--border);border-radius:6px;box-sizing:border-box">
+  <button id="reconnect-btn" class="primary">↻ Save &amp; Reconnect</button>
   <button id="audit-btn">🔍 Audit This Page</button>
   <div id="tabs-list" class="tabs-list" style="display:none"></div>
   <div class="hint">Keep this browser window focused. The MCP server needs an active tab to audit. If you see the yellow debugger banner, it's working.</div>

@@ -11,7 +11,7 @@ export const CaptureMobileLayoutSchema = z.object({
     .describe('Set true for non-vision LLMs to receive layout text summary instead of raw image'),
 }).superRefine((data, ctx) => {
   if (data.device === 'Custom' && data.customWidth === undefined) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'customWidth is required when device is Custom', path: ['customWidth'] });
+    ctx.addIssue({ code: 'custom', message: 'customWidth is required when device is Custom', path: ['customWidth'] });
   }
 });
 
@@ -21,7 +21,7 @@ export const ClickElementSchema = z.object({
 });
 
 export const GetA11yTreeSchema = z.object({
-  depth: z.number().int().min(1).max(20).default(5).describe('Max depth of accessibility tree to capture'),
+  depth: z.number().int().min(1).max(20).optional().describe('Max depth of accessibility tree to capture; full tree when omitted'),
 });
 
 export const ScrollSchema = z.object({
@@ -31,7 +31,6 @@ export const ScrollSchema = z.object({
 
 export const NavigateSchema = z.object({
   url: z.string().url().describe('URL to navigate to'),
-  waitUntil: z.enum(['load', 'domcontentloaded', 'networkidle']).default('load').describe('Wait condition'),
   timeoutMs: z.number().int().min(1000).max(60_000).default(15_000),
 });
 
@@ -92,10 +91,10 @@ export const TabsSchema = z.object({
   tabId: z.number().int().optional().describe('Tab ID for close action'),
 }).superRefine((data, ctx) => {
   if (data.action === 'close' && data.tabId === undefined) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'tabId is required when action is close', path: ['tabId'] });
+    ctx.addIssue({ code: 'custom', message: 'tabId is required when action is close', path: ['tabId'] });
   }
   if (data.action === 'create' && data.url !== undefined) {
-    try { new URL(data.url); } catch { ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Invalid URL', path: ['url'] }); }
+    try { new URL(data.url); } catch { ctx.addIssue({ code: 'custom', message: 'Invalid URL', path: ['url'] }); }
   }
 });
 

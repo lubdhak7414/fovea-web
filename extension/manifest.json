@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
+  "minimum_chrome_version": "111",
   "name": "Fovea Web",
   "version": "1.1.0",
   "description": "Fovea Web — MCP extension for mobile layout auditing, responsive QA, and browser automation",
-  "permissions": ["debugger", "activeTab", "scripting", "tabs", "alarms"],
+  "permissions": ["debugger", "activeTab", "scripting", "tabs", "alarms", "storage", "offscreen"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "background.js"
@@ -12,7 +13,14 @@
     {
       "matches": ["<all_urls>"],
       "js": ["content.js"],
-      "run_at": "document_idle",
+      "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["console-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
       "all_frames": false
     }
   ],

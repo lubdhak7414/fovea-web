@@ -16,25 +16,83 @@ type WSResponseMessage = {
   error?: string;
 };
 
-const WS_URL = 'ws://127.0.0.1:8080';
+const DEFAULT_WS_PORT = 8080;
 const RECONNECT_BASE_MS = 2000;
 const RECONNECT_MAX_MS = 30000;
+const OFFSCREEN_URL = 'offscreen.html';
+// Chrome (MV3 service worker) owns the socket in an offscreen document, since the
+// SW itself is suspended after ~30s idle and drops any WebSocket it holds directly.
+// Firefox's MV3 background script isn't subject to that, and has no offscreen API,
+// so it keeps the old direct-connection path below.
+const HAS_OFFSCREEN = typeof chrome.offscreen !== 'undefined';
 
-let ws: WebSocket | null = null;
+let ws: WebSocket | null = null; // only used on the Firefox direct-connection path
 let reconnectDelay = RECONNECT_BASE_MS;
 let reconnectAlarmSet = false;
+let wsPort = DEFAULT_WS_PORT;
+let wsToken: string | undefined;
+let wsConnected = false; // mirrors the offscreen document's reported status on Chrome
+let wsReplaced = false; // another browser took over the bridge
 
 const consoleLogs: Array<{ level: string; text: string; timestamp: number }> = [];
 
 function log(...args: unknown[]): void { console.log('[Fovea Web BG]', ...args); }
 
-function connectWebSocket(): void {
-  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
-  log(`Connecting to ${WS_URL} ...`);
+function buildWsUrl(): string {
+  const base = `ws://127.0.0.1:${wsPort}`;
+  return wsToken ? `${base}?token=${encodeURIComponent(wsToken)}` : base;
+}
+
+async function loadWsSettings(): Promise<void> {
   try {
-    ws = new WebSocket(WS_URL);
+    const stored = await chrome.storage.local.get(['wsPort', 'wsToken']);
+    if (typeof stored['wsPort'] === 'number' && stored['wsPort'] > 0 && stored['wsPort'] < 65536) wsPort = stored['wsPort'];
+    wsToken = typeof stored['wsToken'] === 'string' && stored['wsToken'] ? stored['wsToken'] : undefined;
+  } catch (e) { log('Failed to load WS settings, using defaults', e); }
+}
+
+function updateBadge(connected: boolean): void {
+  try {
+    chrome.action.setBadgeText({ text: connected ? '●' : '○' });
+    chrome.action.setBadgeBackgroundColor({ color: connected ? '#10b981' : '#ef4444' });
+    chrome.action.setTitle({ title: connected ? 'Fovea Web: Connected' : 'Fovea Web: Disconnected' });
+  } catch {}
+}
+
+async function ensureOffscreenDocument(): Promise<void> {
+  if (await chrome.offscreen.hasDocument()) return;
+  await chrome.offscreen.createDocument({
+    url: OFFSCREEN_URL,
+    reasons: [chrome.offscreen.Reason.WORKERS],
+    justification: 'Holds a persistent WebSocket connection to the local Fovea Web MCP bridge; the service worker is suspended when idle and would drop it.',
+  });
+}
+
+// --- Firefox fallback: direct WS ownership in the background script ---
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (HAS_OFFSCREEN) return; // the offscreen document watches storage itself
+  if (area !== 'local') return;
+  if (changes['wsPort']) {
+    const v = changes['wsPort'].newValue;
+    wsPort = typeof v === 'number' && v > 0 && v < 65536 ? v : DEFAULT_WS_PORT;
+  }
+  if (changes['wsToken']) {
+    const v = changes['wsToken'].newValue;
+    wsToken = typeof v === 'string' && v ? v : undefined;
+  }
+});
+
+function connectWebSocket(): void {
+  if (wsReplaced) return;
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  const url = buildWsUrl();
+  log(`Connecting to ws://127.0.0.1:${wsPort} ${wsToken ? '(token protected)' : ''} ...`);
+  try {
+    ws = new WebSocket(url);
   } catch (e) { log('WS construct failed', e); scheduleReconnectAlarm(); return; }
-  ws.onopen = () => { log('WebSocket connected'); reconnectDelay = RECONNECT_BASE_MS; updateBadge(true); };
+  // close() is asynchronous: a replaced socket's events must not clobber the new one
+  const socket = ws;
+  ws.onopen = () => { log('WebSocket connected'); reconnectDelay = RECONNECT_BASE_MS; wsConnected = true; updateBadge(true); };
   ws.onmessage = async (event: MessageEvent) => {
     let req: WSRequestMessage;
     try { req = JSON.parse(event.data as string) as WSRequestMessage; } catch { log('Invalid JSON', event.data); return; }
@@ -44,9 +102,17 @@ function connectWebSocket(): void {
       const msg = err instanceof Error ? err.message : String(err);
       response = { id: req.id, success: false, error: msg };
     }
-    try { ws?.send(JSON.stringify(response)); } catch (e) { log('Failed to send response', e); }
+    try { socket.send(JSON.stringify(response)); } catch (e) { log('Failed to send response', e); }
   };
-  ws.onclose = () => { log('WebSocket closed'); ws = null; updateBadge(false); scheduleReconnectAlarm(); };
+  ws.onclose = (e: CloseEvent) => {
+    if (ws !== socket) return;
+    log('WebSocket closed', e.code);
+    ws = null;
+    wsConnected = false;
+    updateBadge(false);
+    if (e.code === 4001) wsReplaced = true;
+    else scheduleReconnectAlarm();
+  };
   ws.onerror = () => { log('WebSocket error'); };
 }
 
@@ -63,30 +129,26 @@ function scheduleReconnectAlarm(): void {
   }
 }
 
-function updateBadge(connected: boolean): void {
+if (!HAS_OFFSCREEN) {
+  // MV3 keep-alive: alarms survive service worker suspension (setInterval does NOT)
   try {
-    chrome.action.setBadgeText({ text: connected ? '●' : '○' });
-    chrome.action.setBadgeBackgroundColor({ color: connected ? '#10b981' : '#ef4444' });
-    chrome.action.setTitle({ title: connected ? 'Fovea Web: Connected' : 'Fovea Web: Disconnected' });
+    chrome.alarms.create('fovea_keepAlive', { periodInMinutes: 0.5 });
   } catch {}
+  chrome.alarms?.onAlarm.addListener((a) => {
+    if (a.name === 'fovea_keepAlive') {
+      if (!ws || ws.readyState !== WebSocket.OPEN) connectWebSocket();
+    }
+    if (a.name === 'fovea_reconnect') {
+      reconnectAlarmSet = false;
+      connectWebSocket();
+    }
+  });
+  chrome.runtime.onStartup?.addListener(() => { loadWsSettings().then(connectWebSocket); });
+  chrome.runtime.onInstalled?.addListener(() => { loadWsSettings().then(connectWebSocket); });
+} else {
+  chrome.runtime.onStartup?.addListener(() => { ensureOffscreenDocument(); });
+  chrome.runtime.onInstalled?.addListener(() => { ensureOffscreenDocument(); });
 }
-
-// MV3 keep-alive: alarms survive service worker suspension (setInterval does NOT)
-try {
-  chrome.alarms.create('fovea_keepAlive', { periodInMinutes: 0.5 });
-} catch {}
-chrome.alarms?.onAlarm.addListener((a) => {
-  if (a.name === 'fovea_keepAlive') {
-    // Keep SW alive + probe WS
-    if (!ws || ws.readyState !== WebSocket.OPEN) connectWebSocket();
-  }
-  if (a.name === 'fovea_reconnect') {
-    reconnectAlarmSet = false;
-    connectWebSocket();
-  }
-});
-chrome.runtime.onStartup?.addListener(() => connectWebSocket());
-chrome.runtime.onInstalled?.addListener(() => connectWebSocket());
 
 // --- Tab helpers ---
 async function getActiveTab(): Promise<chrome.tabs.Tab> {
@@ -128,6 +190,8 @@ function sendCDP(tabId: number, method: string, params?: Record<string, unknown>
 async function ensureContentScript(tabId: number): Promise<void> {
   try { await chrome.tabs.sendMessage(tabId, { type: 'PING' }); } catch {
     try { await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }); } catch {}
+    // Firefox has no MAIN world here; this then fails and only logging is unavailable
+    try { await chrome.scripting.executeScript({ target: { tabId }, files: ['console-hook.js'], world: 'MAIN' }); } catch {}
   }
 }
 
@@ -166,9 +230,9 @@ async function handleCaptureMobile(req: WSRequestMessage): Promise<WSResponseMes
     if (touch !== undefined) metrics['touch'] = touch;
     await sendCDP(tabId, 'Emulation.setDeviceMetricsOverride', metrics);
     if (userAgent) await sendCDP(tabId, 'Emulation.setUserAgentOverride', { userAgent });
-    else if (mobile) await sendCDP(tabId, 'Emulation.setTouchEmulationEnabled', { enabled: true });
+    if (touch ?? mobile) await sendCDP(tabId, 'Emulation.setTouchEmulationEnabled', { enabled: true });
     await new Promise((r) => setTimeout(r, 400));
-    const screenshotResult = await sendCDP(tabId, 'Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+    const screenshotResult = await sendCDP(tabId, 'Page.captureScreenshot', { format: 'png', captureBeyondViewport: (p['fullPage'] as boolean) ?? true });
     const data = screenshotResult['data'] as string | undefined;
     if (!data) throw new Error(JSON.stringify({ error: 'SCREENSHOT_FAILED' }));
     return { id: req.id, success: true, data: { screenshotBase64: data, dimensions: { width, height } } };
@@ -185,7 +249,8 @@ async function handleGetA11yTree(req: WSRequestMessage): Promise<WSResponseMessa
   await attachDebugger(tabId);
   try {
     await sendCDP(tabId, 'Accessibility.enable');
-    const result = await sendCDP(tabId, 'Accessibility.getFullAXTree', {});
+    const depth = req.params?.['depth'] as number | undefined;
+    const result = await sendCDP(tabId, 'Accessibility.getFullAXTree', depth ? { depth } : {});
     return { id: req.id, success: true, data: { accessibilityTree: result } };
   } finally {
     try { await sendCDP(tabId, 'Accessibility.disable'); } catch {}
@@ -197,18 +262,26 @@ async function handleClickElement(req: WSRequestMessage): Promise<WSResponseMess
   const selector = req.params?.['selector'] as string | undefined;
   if (!selector) throw new Error(JSON.stringify({ error: 'MISSING_SELECTOR' }));
   const tab = await getActiveTab(); if (!tab.id) throw new Error(JSON.stringify({ error: 'NO_ACTIVE_TAB' }));
-  const results = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
+  const deadline = Date.now() + ((req.params?.['timeoutMs'] as number | undefined) ?? 5000);
+  const attempt = () => chrome.scripting.executeScript({
+    target: { tabId: tab.id! },
     func: (sel: string) => {
-      const el = document.querySelector(sel) ?? ((): Element | null => { try { const r = document.evaluate(sel, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null); return r.singleNodeValue as Element | null; } catch { return null; } })();
+      const el = ((): Element | null => { try { return document.querySelector(sel); } catch { return null; } })() ?? ((): Element | null => { try { const r = document.evaluate(sel, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null); return r.singleNodeValue as Element | null; } catch { return null; } })();
       if (!el) return { clicked: false, error: 'ELEMENT_NOT_FOUND' };
       const rect = el.getBoundingClientRect();
-      (el as HTMLElement).click();
+      // SVG elements have no click()
+      if (el instanceof HTMLElement) el.click();
+      else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
       return { clicked: true, bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } };
     },
     args: [selector],
   });
-  const r = results?.[0]?.result as Record<string, unknown> | undefined;
+  let r: Record<string, unknown> | undefined;
+  for (;;) {
+    r = (await attempt())?.[0]?.result as Record<string, unknown> | undefined;
+    if (r?.['clicked'] === true || Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
   if (!r || r['clicked'] !== true) return { id: req.id, success: false, error: JSON.stringify({ error: 'ELEMENT_NOT_FOUND', selector }) };
   return { id: req.id, success: true, data: r as Record<string, unknown> };
 }
@@ -219,7 +292,7 @@ async function handleScroll(req: WSRequestMessage): Promise<WSResponseMessage> {
   const amount = req.params?.['amount'] as number | undefined;
   await chrome.scripting.executeScript({
     target: { tabId: tab.id },
-    func: (dir: string, amt: number | undefined) => {
+    func: (dir: string, amt: number | null) => {
       const h = amt ?? window.innerHeight;
       switch (dir) {
         case 'up': window.scrollBy({ top: -h, behavior: 'smooth' }); break;
@@ -228,7 +301,8 @@ async function handleScroll(req: WSRequestMessage): Promise<WSResponseMessage> {
         case 'bottom': window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }); break;
       }
     },
-    args: [direction, amount],
+    // Chrome refuses undefined in args; null falls through to the `??` default
+    args: [direction, amount ?? null],
   });
   return { id: req.id, success: true, data: { direction, amount } };
 }
@@ -238,10 +312,10 @@ async function handleNavigate(req: WSRequestMessage): Promise<WSResponseMessage>
   if (!url) throw new Error(JSON.stringify({ error: 'MISSING_URL' }));
   const tab = await getActiveTab();
   if (!tab.id) throw new Error(JSON.stringify({ error: 'NO_ACTIVE_TAB' }));
-  await chrome.tabs.update(tab.id, { url });
   const timeoutMs = (req.params?.['timeoutMs'] as number) ?? 15000;
   let timer: number | undefined;
   let listener: ((tid: number, info: chrome.tabs.TabChangeInfo) => void) | undefined;
+  let timedOut = false;
   try {
     await new Promise<void>((resolve, reject) => {
       timer = self.setTimeout(() => reject(new Error(JSON.stringify({ error: 'NAVIGATION_TIMEOUT', url }))), timeoutMs) as unknown as number;
@@ -249,16 +323,26 @@ async function handleNavigate(req: WSRequestMessage): Promise<WSResponseMessage>
         if (tid === tab.id && info.status === 'complete') resolve();
       };
       chrome.tabs.onUpdated.addListener(listener);
+      // Start navigating only once listening, so a fast load cannot be missed
+      chrome.tabs.update(tab.id!, { url }).catch(reject);
     });
   } catch (e) {
     // Timeout is not fatal — return current tab state with warning
+    if (!(e instanceof Error && e.message.includes('NAVIGATION_TIMEOUT'))) throw e;
+    timedOut = true;
     log('Navigate timeout', e);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     if (listener) chrome.tabs.onUpdated.removeListener(listener);
   }
   const updated = await chrome.tabs.get(tab.id);
-  return { id: req.id, success: true, data: { url: updated.url, title: updated.title } };
+  if (!timedOut) {
+    // A refused connection or bad host still "completes", on the browser's error page
+    try { await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => true }); } catch (e) {
+      if (e instanceof Error && e.message.includes('error page')) return { id: req.id, success: false, error: JSON.stringify({ error: 'NAVIGATION_FAILED', url }) };
+    }
+  }
+  return { id: req.id, success: true, data: { url: updated.url, title: updated.title, ...(timedOut ? { timedOut: true, requestedUrl: url } : {}) } };
 }
 
 async function handleGoBack(req: WSRequestMessage): Promise<WSResponseMessage> {
@@ -368,6 +452,8 @@ async function handleAuditResponsive(req: WSRequestMessage): Promise<WSResponseM
   const tab = await getActiveTab(); const tabId = tab.id!;
   const url = tab.url ?? 'unknown';
   const breakpoints: Array<Record<string, unknown>> = [];
+  // MCP SDK clients drop the connection on a message over 10 MB, so cap the total
+  let screenshotBudget = 8_000_000;
 
   await attachDebugger(tabId);
   try {
@@ -409,15 +495,19 @@ async function handleAuditResponsive(req: WSRequestMessage): Promise<WSResponseM
         }
       }
       let screenshotBase64: string | undefined;
+      let screenshotOmitted: string | undefined;
       if (includeScreenshots) {
         try {
           const scr = await sendCDP(tabId, 'Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
-          screenshotBase64 = scr['data'] as string;
-          // Truncate huge screenshots to avoid OOM (5*3MB)
-          if (screenshotBase64 && screenshotBase64.length > 4_000_000) screenshotBase64 = screenshotBase64.slice(0, 4_000_000);
+          const data = scr['data'] as string | undefined;
+          // Drop huge screenshots: a truncated PNG is corrupt
+          if (data && data.length <= Math.min(4_000_000, screenshotBudget)) {
+            screenshotBase64 = data;
+            screenshotBudget -= data.length;
+          } else if (data) screenshotOmitted = 'too large to include; audit fewer devices or a shorter page';
         } catch {}
       }
-      breakpoints.push({ device, width: vw, height: vh, hasOverflow: scrollWidth > vw + 1, issues, ...(screenshotBase64 ? { screenshotBase64 } : {}) });
+      breakpoints.push({ device, width: vw, height: vh, hasOverflow: scrollWidth > vw + 1, issues, ...(screenshotBase64 ? { screenshotBase64 } : {}), ...(screenshotOmitted ? { screenshotOmitted } : {}), ...(snapshot['truncated'] ? { elementsTruncated: true } : {}) });
     }
   } finally {
     try { await sendCDP(tabId, 'Emulation.clearDeviceMetricsOverride'); } catch {}
@@ -481,15 +571,62 @@ async function handleAction(req: WSRequestMessage): Promise<WSResponseMessage> {
   }
 }
 
-// --- Popup messaging ---
+// --- Popup + offscreen-document messaging ---
 chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sendResponse) => {
-  if (msg['type'] === 'GET_WS_STATUS') { sendResponse({ connected: ws !== null && ws.readyState === WebSocket.OPEN }); return true; }
+  if (msg['type'] === 'FOVEA_GET_WS_SETTINGS') {
+    // The offscreen document can't read chrome.storage itself — only the
+    // service worker has full extension API access there.
+    loadWsSettings().then(() => sendResponse({ wsPort, wsToken }));
+    return true;
+  }
+  if (msg['type'] === 'FOVEA_WS_STATUS') {
+    // Reported by the offscreen document (Chrome path only)
+    wsConnected = !!msg['connected'];
+    updateBadge(wsConnected);
+    return false;
+  }
+  if (msg['type'] === 'FOVEA_WS_ACTION') {
+    // Action request relayed in from the offscreen document's WebSocket — only the
+    // service worker has chrome.debugger/tabs access, so it does the actual work.
+    const payload = msg['payload'] as WSRequestMessage;
+    handleAction(payload)
+      .then(sendResponse)
+      .catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        sendResponse({ id: payload?.id, success: false, error: message });
+      });
+    return true;
+  }
+  if (msg['type'] === 'GET_WS_STATUS') {
+    if (HAS_OFFSCREEN) {
+      // wsConnected is lost when the service worker restarts, so ask the socket's owner
+      chrome.runtime.sendMessage({ type: 'FOVEA_QUERY_STATUS' })
+        .then((r?: { connected?: boolean; replaced?: boolean }) => { wsConnected = !!r?.connected; wsReplaced = !!r?.replaced; })
+        .catch(() => { wsConnected = false; })
+        .finally(() => { updateBadge(wsConnected); sendResponse({ connected: wsConnected, replaced: wsReplaced }); });
+      return true;
+    }
+    sendResponse({ connected: ws !== null && ws.readyState === WebSocket.OPEN, replaced: wsReplaced });
+    return true;
+  }
   if (msg['type'] === 'RECONNECT_WS') {
-    if (ws) { try { ws.close(); } catch {} ws = null; }
-    reconnectDelay = RECONNECT_BASE_MS;
-    reconnectAlarmSet = false;
-    try { chrome.alarms.clear('fovea_reconnect'); } catch {}
-    connectWebSocket(); sendResponse({ reconnecting: true }); return true;
+    (async () => {
+      if (HAS_OFFSCREEN) {
+        await ensureOffscreenDocument();
+        try { await chrome.runtime.sendMessage({ type: 'FOVEA_RECONNECT' }); } catch {}
+        sendResponse({ reconnecting: true });
+        return;
+      }
+      await loadWsSettings();
+      wsReplaced = false;
+      if (ws) { try { ws.close(); } catch {} ws = null; }
+      reconnectDelay = RECONNECT_BASE_MS;
+      reconnectAlarmSet = false;
+      try { chrome.alarms.clear('fovea_reconnect'); } catch {}
+      connectWebSocket();
+      sendResponse({ reconnecting: true, port: wsPort });
+    })();
+    return true;
   }
   if (msg['type'] === 'GET_TABS') {
     chrome.tabs.query({}).then((tabs) => sendResponse({ tabs: tabs.map((t) => ({ id: t.id, url: t.url, title: t.title })) }));
@@ -498,4 +635,5 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
   return false;
 });
 
-connectWebSocket();
+if (HAS_OFFSCREEN) ensureOffscreenDocument();
+else loadWsSettings().then(connectWebSocket);
