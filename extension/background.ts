@@ -269,7 +269,9 @@ async function handleClickElement(req: WSRequestMessage): Promise<WSResponseMess
       const el = ((): Element | null => { try { return document.querySelector(sel); } catch { return null; } })() ?? ((): Element | null => { try { const r = document.evaluate(sel, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null); return r.singleNodeValue as Element | null; } catch { return null; } })();
       if (!el) return { clicked: false, error: 'ELEMENT_NOT_FOUND' };
       const rect = el.getBoundingClientRect();
-      (el as HTMLElement).click();
+      // SVG elements have no click()
+      if (el instanceof HTMLElement) el.click();
+      else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }));
       return { clicked: true, bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } };
     },
     args: [selector],

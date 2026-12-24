@@ -9,11 +9,14 @@
   w.__foveaConsoleHook = true;
 
   let sending = false;
-  const send = (level: string, text: string) => {
-    if (sending) return; // a page listener that logs must not recurse
+  // Formatting runs page getters and toJSON, and the event runs page listeners; either
+  // may log again, so the guard covers both or the two recurse until the stack overflows.
+  const send = (level: string, text: () => string) => {
+    if (sending) return;
     sending = true;
     try {
-      document.dispatchEvent(new CustomEvent('__fovea_console__', { detail: JSON.stringify({ level, text: text.slice(0, 2000), timestamp: Date.now() }) }));
+      document.dispatchEvent(new CustomEvent('__fovea_console__', { detail: JSON.stringify({ level, text: text().slice(0, 2000), timestamp: Date.now() }) }));
+    } catch {
     } finally {
       sending = false;
     }
@@ -31,10 +34,10 @@
   for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) {
     const orig = console[level].bind(console);
     console[level] = (...args: unknown[]) => {
-      try { send(level, args.map(format).join(' ')); } catch {}
+      send(level, () => args.map(format).join(' '));
       orig(...args);
     };
   }
-  window.addEventListener('error', (e) => send('error', `${e.message} @ ${e.filename}:${e.lineno}`));
-  window.addEventListener('unhandledrejection', (e) => send('error', e.reason ? format(e.reason) : 'Unhandled rejection'));
+  window.addEventListener('error', (e) => send('error', () => `${e.message} @ ${e.filename}:${e.lineno}`));
+  window.addEventListener('unhandledrejection', (e) => send('error', () => (e.reason ? format(e.reason) : 'Unhandled rejection')));
 })();
