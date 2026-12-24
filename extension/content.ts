@@ -323,8 +323,10 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
         case 'PRESS_KEY': {
           const key = msg['key'] as string;
           const selector = msg['selector'] as string | undefined;
-          if (selector) (queryElement(selector) as HTMLElement | null)?.focus();
-          const target = selector ? queryElement(selector) ?? document.activeElement ?? document.body : document.activeElement ?? document.body;
+          const found = selector ? queryElement(selector) : null;
+          if (selector && !found) { sendResponse({ error: 'ELEMENT_NOT_FOUND', selector }); break; }
+          (found as HTMLElement | null)?.focus();
+          const target = found ?? document.activeElement ?? document.body;
           const evInit: KeyboardEventInit = { key, code: key.length === 1 ? `Key${key.toUpperCase()}` : key, bubbles: true, cancelable: true };
           const mods = msg['modifiers'] as string[] | undefined;
           if (mods?.includes('Alt')) evInit.altKey = true;
