@@ -70,6 +70,16 @@ function getElementBounds(selector: string): ElementBounds | null {
   return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, visible, tag: el.tagName.toLowerCase(), selector };
 }
 
+function sameValue(type: string, actual: string, expected: string): boolean {
+  if (actual === expected) return true;
+  if (actual === '') return false;
+  if (type === 'color') return actual === expected.toLowerCase();
+  if (type === 'range') return Number(actual) === Number(expected);
+  // The browser normalises datetime-local, e.g. a space becomes "T"
+  if (type === 'datetime-local') return Date.parse(actual) === Date.parse(expected.replace(' ', 'T'));
+  return false;
+}
+
 function smoothScrollTo(options: { top?: number; left?: number; behavior?: ScrollBehavior }): void {
   window.scrollTo({ top: options.top, left: options.left, behavior: options.behavior ?? 'smooth' });
 }
@@ -257,24 +267,54 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
             else if (isContentEditable) el.textContent = '';
             el.dispatchEvent(new Event('input', { bubbles: true }));
           }
-          // Simulate typing with delay
-          for (const ch of text) {
-            if ('value' in el) (el as HTMLInputElement).value += ch;
-            else if (isContentEditable) el.textContent = (el.textContent ?? '') + ch;
-            el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
-            el.dispatchEvent(new KeyboardEvent('keypress', { key: ch, bubbles: true }));
+          const input = el as HTMLInputElement;
+          const type = el instanceof HTMLInputElement ? el.type : '';
+          // These reject partial values, so they can only be set in one step
+          const atOnce = ['date', 'datetime-local', 'month', 'week', 'time', 'color', 'range'].includes(type);
+          const base = 'value' in el ? input.value : '';
+          if (atOnce) {
+            input.value = text;
             el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
-            if (delayMs > 0) await new Promise((r) => setTimeout(r, Math.min(delayMs, 100)));
+          } else {
+            // Simulate typing with delay
+            let typed = '';
+            for (const ch of text) {
+              typed += ch;
+              // A number field blanks values such as "1." or "-", so rewrite the whole prefix
+              if (type === 'number') input.value = base + typed;
+              else if ('value' in el) input.value += ch;
+              else if (isContentEditable) el.textContent = (el.textContent ?? '') + ch;
+              el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
+              el.dispatchEvent(new KeyboardEvent('keypress', { key: ch, bubbles: true }));
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
+              if (delayMs > 0) await new Promise((r) => setTimeout(r, Math.min(delayMs, 100)));
+            }
           }
           el.dispatchEvent(new Event('change', { bubbles: true }));
-          if (submit) {
-            el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-            // Also try form submit if inside form
-            const form = (el as HTMLElement).closest('form');
-            if (form) form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+          if (atOnce || type === 'number') {
+            const expected = atOnce ? text : base + text;
+            if (!sameValue(type, input.value, expected)) {
+              sendResponse({ error: 'VALUE_REJECTED', selector, expected, value: input.value });
+              break;
+            }
           }
-          sendResponse({ success: true, selector, typed: text.length });
+          let submitted: boolean | undefined;
+          if (submit) {
+            submitted = false;
+            const proceed = el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+            const form = input.form ?? el.closest('form');
+            if (proceed && form) {
+              const button = form.querySelector<HTMLButtonElement | HTMLInputElement>('button:not([type]), button[type="submit"], input[type="submit"], input[type="image"]');
+              if (!button?.disabled) {
+                submitted = form.noValidate || !form.matches(':invalid');
+                form.requestSubmit(button ?? undefined);
+              }
+            }
+          }
+          // Report what the field holds when the page or browser changed it (never for passwords)
+          const changed = !atOnce && type !== 'password' && 'value' in el && input.value !== base + text;
+          sendResponse({ success: true, selector, typed: text.length, ...(submitted === undefined ? {} : { submitted }), ...(changed ? { value: input.value } : {}) });
           break;
         }
         case 'PRESS_KEY': {
