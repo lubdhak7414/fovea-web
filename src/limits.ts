@@ -13,3 +13,25 @@ export function typingPlan(length: number, delayMs: number): { delayMs: number; 
   const timeoutMs = Math.max(15_000, Math.min(58_000, length * (delay + TYPING_OVERHEAD_MS) + 10_000));
   return { delayMs: delay, timeoutMs };
 }
+
+export type ContentBlock = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
+
+// The MCP SDK client drops the connection on a message over 10 MB
+const MAX_RESULT_CHARS = 8_000_000;
+const MAX_TEXT_CHARS = 1_000_000;
+
+/** Truncate oversized text and leave out images that no longer fit (a cut PNG is corrupt). */
+export function limitContent(content: ContentBlock[]): ContentBlock[] {
+  let left = MAX_RESULT_CHARS;
+  return content.map((block): ContentBlock => {
+    if (block.type === 'image') {
+      if (block.data.length > left) return { type: 'text', text: '[Image omitted: too large to include. Use fewer devices, fullPage: false, or a shorter page.]' };
+      left -= block.data.length;
+      return block;
+    }
+    const max = Math.max(0, Math.min(MAX_TEXT_CHARS, left));
+    const text = block.text.length > max ? `${block.text.slice(0, max)}\n[Truncated: ${block.text.length - max} more characters]` : block.text;
+    left -= JSON.stringify(text).length;
+    return { type: 'text', text };
+  });
+}

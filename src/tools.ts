@@ -21,7 +21,7 @@ export const ClickElementSchema = z.object({
 });
 
 export const GetA11yTreeSchema = z.object({
-  depth: z.number().int().min(1).max(20).default(5).describe('Max depth of accessibility tree to capture'),
+  depth: z.number().int().min(1).max(20).optional().describe('Max depth of accessibility tree to capture; full tree when omitted'),
 });
 
 export const ScrollSchema = z.object({

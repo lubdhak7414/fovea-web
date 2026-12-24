@@ -28,7 +28,8 @@ import {
   SwipeSchema,
   TabsSchema,
 } from './tools.js';
-import { typingPlan } from './limits.js';
+import { typingPlan, limitContent } from './limits.js';
+import type { ContentBlock } from './limits.js';
 
 const rawPort = process.env.WS_PORT ?? String(WS_DEFAULT_PORT);
 let WS_PORT = parseInt(rawPort, 10);
@@ -65,7 +66,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: 'get_accessibility_tree',
       description: 'Retrieves the Chrome accessibility tree for the active tab.',
-      inputSchema: { type: 'object', properties: { depth: { type: 'number', default: 5 } } },
+      inputSchema: { type: 'object', properties: { depth: { type: 'number', description: 'Max tree depth; full tree when omitted' } } },
     },
     {
       name: 'click_element',
@@ -153,6 +154,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
   ],
 }));
 
+type ToolResult = { content: ContentBlock[]; isError?: boolean };
+
 // Per-action timeout: heavy ops need longer than 15s
 const ACTION_TIMEOUT_MS: Record<string, number> = {
   AUDIT_RESPONSIVE: 45_000,
@@ -187,7 +190,11 @@ async function sendNow(action: string, params?: Record<string, unknown>) {
 }
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
+  const result = await callTool(request.params);
+  return { ...result, content: limitContent(result.content) };
+});
+
+async function callTool({ name, arguments: args }: { name: string; arguments?: Record<string, unknown> }): Promise<ToolResult> {
 
   try {
     switch (name) {
@@ -214,7 +221,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const input = GetA11yTreeSchema.parse(args ?? {});
         const res = await bridgeCall('GET_A11Y_TREE', { depth: input.depth });
         if (!res.success) return { content: [{ type: 'text', text: JSON.stringify({ error: res.error ?? 'A11Y_FAILED' }) }], isError: true };
-        return { content: [{ type: 'text', text: JSON.stringify(res.data?.accessibilityTree ?? res.data, null, 2) }] };
+        return { content: [{ type: 'text', text: JSON.stringify(res.data?.accessibilityTree ?? res.data) }] };
       }
 
       case 'click_element': {
@@ -325,7 +332,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             content.push({ type: 'image', data: clean, mimeType: 'image/png' });
           }
         }
-        return { content } as never;
+        return { content };
       }
 
       case 'swipe': {
@@ -357,7 +364,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     } catch {}
     return { content: [{ type: 'text', text: JSON.stringify({ error: 'TOOL_ERROR', message }) }], isError: true };
   }
-});
+}
 
 async function main(): Promise<void> {
   const transport = new StdioServerTransport();

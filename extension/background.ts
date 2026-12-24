@@ -237,7 +237,8 @@ async function handleGetA11yTree(req: WSRequestMessage): Promise<WSResponseMessa
   await attachDebugger(tabId);
   try {
     await sendCDP(tabId, 'Accessibility.enable');
-    const result = await sendCDP(tabId, 'Accessibility.getFullAXTree', {});
+    const depth = req.params?.['depth'] as number | undefined;
+    const result = await sendCDP(tabId, 'Accessibility.getFullAXTree', depth ? { depth } : {});
     return { id: req.id, success: true, data: { accessibilityTree: result } };
   } finally {
     try { await sendCDP(tabId, 'Accessibility.disable'); } catch {}
