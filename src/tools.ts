@@ -31,7 +31,6 @@ export const ScrollSchema = z.object({
 
 export const NavigateSchema = z.object({
   url: z.string().url().describe('URL to navigate to'),
-  waitUntil: z.enum(['load', 'domcontentloaded', 'networkidle']).default('load').describe('Wait condition'),
   timeoutMs: z.number().int().min(1000).max(60_000).default(15_000),
 });
 

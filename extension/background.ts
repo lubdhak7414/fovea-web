@@ -295,6 +295,7 @@ async function handleNavigate(req: WSRequestMessage): Promise<WSResponseMessage>
   const timeoutMs = (req.params?.['timeoutMs'] as number) ?? 15000;
   let timer: number | undefined;
   let listener: ((tid: number, info: chrome.tabs.TabChangeInfo) => void) | undefined;
+  let timedOut = false;
   try {
     await new Promise<void>((resolve, reject) => {
       timer = self.setTimeout(() => reject(new Error(JSON.stringify({ error: 'NAVIGATION_TIMEOUT', url }))), timeoutMs) as unknown as number;
@@ -308,13 +309,20 @@ async function handleNavigate(req: WSRequestMessage): Promise<WSResponseMessage>
   } catch (e) {
     // Timeout is not fatal — return current tab state with warning
     if (!(e instanceof Error && e.message.includes('NAVIGATION_TIMEOUT'))) throw e;
+    timedOut = true;
     log('Navigate timeout', e);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     if (listener) chrome.tabs.onUpdated.removeListener(listener);
   }
   const updated = await chrome.tabs.get(tab.id);
-  return { id: req.id, success: true, data: { url: updated.url, title: updated.title } };
+  if (!timedOut) {
+    // A refused connection or bad host still "completes", on the browser's error page
+    try { await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => true }); } catch (e) {
+      if (e instanceof Error && e.message.includes('error page')) return { id: req.id, success: false, error: JSON.stringify({ error: 'NAVIGATION_FAILED', url }) };
+    }
+  }
+  return { id: req.id, success: true, data: { url: updated.url, title: updated.title, ...(timedOut ? { timedOut: true, requestedUrl: url } : {}) } };
 }
 
 async function handleGoBack(req: WSRequestMessage): Promise<WSResponseMessage> {

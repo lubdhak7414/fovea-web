@@ -81,7 +81,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: 'navigate',
       description: 'Navigates the active tab to a URL and waits for load.',
-      inputSchema: { type: 'object', properties: { url: { type: 'string' }, waitUntil: { type: 'string', enum: ['load', 'domcontentloaded', 'networkidle'], default: 'load' }, timeoutMs: { type: 'number', default: 15000 } }, required: ['url'] },
+      inputSchema: { type: 'object', properties: { url: { type: 'string' }, timeoutMs: { type: 'number', default: 15000 } }, required: ['url'] },
     },
     {
       name: 'type_text',
@@ -240,7 +240,7 @@ async function callTool({ name, arguments: args }: { name: string; arguments?: R
 
       case 'navigate': {
         const input = NavigateSchema.parse(args);
-        const res = await bridgeCall('NAVIGATE', { url: input.url, waitUntil: input.waitUntil, timeoutMs: input.timeoutMs });
+        const res = await bridgeCall('NAVIGATE', { url: input.url, timeoutMs: input.timeoutMs });
         if (!res.success) return { content: [{ type: 'text', text: JSON.stringify({ error: res.error ?? 'NAVIGATE_FAILED' }) }], isError: true };
         return { content: [{ type: 'text', text: JSON.stringify({ success: true, ...res.data }) }] };
       }
