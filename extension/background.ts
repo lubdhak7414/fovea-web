@@ -190,6 +190,8 @@ function sendCDP(tabId: number, method: string, params?: Record<string, unknown>
 async function ensureContentScript(tabId: number): Promise<void> {
   try { await chrome.tabs.sendMessage(tabId, { type: 'PING' }); } catch {
     try { await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }); } catch {}
+    // Firefox has no MAIN world here; this then fails and only logging is unavailable
+    try { await chrome.scripting.executeScript({ target: { tabId }, files: ['console-hook.js'], world: 'MAIN' }); } catch {}
   }
 }
 

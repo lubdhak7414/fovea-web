@@ -20,30 +20,16 @@ export interface ElementBounds {
 type LogEntry = { level: 'log' | 'info' | 'warn' | 'error' | 'debug'; text: string; timestamp: number };
 const consoleBuffer: LogEntry[] = [];
 const MAX_BUFFER = 500;
-(function installConsoleHook() {
-  const levels: Array<'log' | 'info' | 'warn' | 'error' | 'debug'> = ['log', 'info', 'warn', 'error', 'debug'];
-  for (const lvl of levels) {
-    const orig = console[lvl].bind(console) as (...args: unknown[]) => void;
-    // @ts-ignore
-    console[lvl] = (...args: unknown[]) => {
-      try {
-        const text = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
-        consoleBuffer.push({ level: lvl, text: text.slice(0, 2000), timestamp: Date.now() });
-        if (consoleBuffer.length > MAX_BUFFER) consoleBuffer.shift();
-      } catch {}
-      orig(...args);
-    };
-  }
-  window.addEventListener('error', (e) => {
-    consoleBuffer.push({ level: 'error', text: `${e.message} @ ${e.filename}:${e.lineno}`, timestamp: Date.now() });
+// console-hook.ts captures in the page's world. Page scripts can forge these events,
+// so entries are untrusted text.
+document.addEventListener('__fovea_console__', (e) => {
+  try {
+    const { level, text, timestamp } = JSON.parse(String((e as CustomEvent).detail)) as LogEntry;
+    if (!['log', 'info', 'warn', 'error', 'debug'].includes(level)) return;
+    consoleBuffer.push({ level, text: String(text).slice(0, 2000), timestamp: Number(timestamp) });
     if (consoleBuffer.length > MAX_BUFFER) consoleBuffer.shift();
-  });
-  window.addEventListener('unhandledrejection', (e) => {
-    const text = e.reason ? String(e.reason) : 'Unhandled rejection';
-    consoleBuffer.push({ level: 'error', text, timestamp: Date.now() });
-    if (consoleBuffer.length > MAX_BUFFER) consoleBuffer.shift();
-  });
-})();
+  } catch {}
+});
 
 // ---------------------------------------------------------------------------
 // DOM helpers

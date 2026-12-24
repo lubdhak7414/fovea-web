@@ -23,10 +23,10 @@ await esbuild.build({
 
 // 2. Build Extension Scripts (background + content + popup)
 await esbuild.build({
-  entryPoints: ['extension/background.ts', 'extension/content.ts', 'extension/popup.ts', 'extension/offscreen.ts'],
+  entryPoints: ['extension/background.ts', 'extension/content.ts', 'extension/popup.ts', 'extension/offscreen.ts', 'extension/console-hook.ts'],
   bundle: true,
   platform: 'browser',
-  target: 'chrome110',
+  target: 'chrome111',
   outdir: 'dist/extension',
   sourcemap: true,
 });
