@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { typingPlan, limitContent } from '../src/limits.js';
+import { typingPlan, limitContent, pngSize } from '../src/limits.js';
 
 describe('typingPlan', () => {
   it('keeps the requested delay for short text and extends the timeout', () => {
@@ -28,5 +28,16 @@ describe('limitContent', () => {
     expect(out[0]).toMatchObject({ text: expect.stringContaining('[Truncated') });
     expect(out[1]).toBe(image);
     expect(out[2]).toMatchObject({ type: 'text', text: expect.stringContaining('omitted') });
+  });
+});
+
+describe('pngSize', () => {
+  it('reads the size from a PNG header and ignores other data', () => {
+    const png = Buffer.alloc(24);
+    png.write('IHDR', 12);
+    png.writeUInt32BE(750, 16);
+    png.writeUInt32BE(8132, 20);
+    expect(pngSize(png.toString('base64'))).toEqual({ width: 750, height: 8132 });
+    expect(pngSize('bm90IGEgcG5n')).toBeUndefined();
   });
 });

@@ -28,7 +28,7 @@ import {
   SwipeSchema,
   TabsSchema,
 } from './tools.js';
-import { typingPlan, limitContent } from './limits.js';
+import { typingPlan, limitContent, pngSize } from './limits.js';
 import type { ContentBlock } from './limits.js';
 
 const rawPort = process.env.WS_PORT ?? String(WS_DEFAULT_PORT);
@@ -215,7 +215,12 @@ async function callTool({ name, arguments: args }: { name: string; arguments?: R
         }
         const base64 = (res.data?.screenshotBase64 as string) ?? '';
         const cleanBase64 = base64.replace(/^data:image\/png;base64,/, '');
-        return { content: [{ type: 'text', text: `Screenshot captured: ${(res.data?.dimensions as { width: number; height: number })?.width ?? emulation.width}x${(res.data?.dimensions as { width: number; height: number })?.height ?? emulation.height}` }, ...(cleanBase64 ? [{ type: 'image' as const, data: cleanBase64, mimeType: 'image/png' }] : [])] };
+        const viewport = (res.data?.dimensions as { width: number; height: number } | undefined) ?? emulation;
+        const image = pngSize(cleanBase64);
+        const caption = image
+          ? `Screenshot captured: ${image.width}x${image.height} px (viewport ${viewport.width}x${viewport.height})`
+          : `Screenshot captured: viewport ${viewport.width}x${viewport.height}`;
+        return { content: [{ type: 'text', text: caption }, ...(cleanBase64 ? [{ type: 'image' as const, data: cleanBase64, mimeType: 'image/png' }] : [])] };
       }
 
       case 'get_accessibility_tree': {
@@ -329,7 +334,8 @@ async function callTool({ name, arguments: args }: { name: string; arguments?: R
         for (const s of screenshots) {
           const clean = s.base64.replace(/^data:image\/png;base64,/, '');
           if (clean) {
-            content.push({ type: 'text', text: `— ${s.device} ${s.width}x${s.height}` });
+            const size = pngSize(clean);
+            content.push({ type: 'text', text: `— ${s.device} viewport ${s.width}x${s.height}${size ? `, image ${size.width}x${size.height} px` : ''}` });
             content.push({ type: 'image', data: clean, mimeType: 'image/png' });
           }
         }

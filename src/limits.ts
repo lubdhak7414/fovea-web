@@ -35,3 +35,10 @@ export function limitContent(content: ContentBlock[]): ContentBlock[] {
     return { type: 'text', text };
   });
 }
+
+/** Pixel size from a PNG's header, so captions match the image rather than the viewport. */
+export function pngSize(base64: string): { width: number; height: number } | undefined {
+  const head = Buffer.from(base64.slice(0, 32), 'base64');
+  if (head.length < 24 || head.toString('latin1', 12, 16) !== 'IHDR') return undefined;
+  return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) };
+}
