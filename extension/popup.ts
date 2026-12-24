@@ -16,7 +16,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   async function checkStatus(): Promise<void> {
     try {
-      const response = await chrome.runtime.sendMessage({ type: 'GET_WS_STATUS' }) as { connected?: boolean } | undefined;
+      const response = await chrome.runtime.sendMessage({ type: 'GET_WS_STATUS' }) as { connected?: boolean; replaced?: boolean } | undefined;
       if (response?.connected) {
         statusText.textContent = 'Connected';
         statusDot.className = 'dot connected';
@@ -24,7 +24,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       } else {
         statusText.textContent = 'Disconnected';
         statusDot.className = 'dot disconnected';
-        metaText.textContent = 'Start MCP server: node dist/server/index.js';
+        metaText.textContent = response?.replaced
+          ? 'Another browser took over. Press Reconnect to take it back.'
+          : 'Start MCP server: node dist/server/index.js';
       }
     } catch {
       statusText.textContent = 'Disconnected';

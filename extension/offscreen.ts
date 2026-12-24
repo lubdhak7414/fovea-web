@@ -15,6 +15,8 @@ let reconnectDelay = RECONNECT_BASE_MS;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let wsPort = DEFAULT_WS_PORT;
 let wsToken: string | undefined;
+// Another browser took over the bridge; wait for the user before connecting again
+let replaced = false;
 
 function log(...args: unknown[]): void { console.log('[Fovea Web Offscreen]', ...args); }
 
@@ -65,19 +67,27 @@ function connectWebSocket(): void {
     }
     try { socket.send(JSON.stringify(response)); } catch (e) { log('Failed to send response', e); }
   };
-  ws.onclose = () => { if (ws !== socket) return; log('WebSocket closed'); ws = null; reportStatus(false); scheduleReconnect(); };
+  ws.onclose = (e: CloseEvent) => {
+    if (ws !== socket) return;
+    log('WebSocket closed', e.code);
+    ws = null;
+    reportStatus(false);
+    if (e.code === 4001) replaced = true;
+    else scheduleReconnect();
+  };
   ws.onerror = () => { log('WebSocket error'); };
 }
 
 chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sendResponse) => {
   if (msg['type'] === 'FOVEA_QUERY_STATUS') {
-    sendResponse({ connected: ws !== null && ws.readyState === WebSocket.OPEN });
+    sendResponse({ connected: ws !== null && ws.readyState === WebSocket.OPEN, replaced });
     return false;
   }
   if (msg['type'] === 'FOVEA_RECONNECT') {
     loadWsSettings().then(() => {
       if (ws) { try { ws.close(); } catch {} ws = null; }
       reconnectDelay = RECONNECT_BASE_MS;
+      replaced = false;
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = undefined; }
       connectWebSocket();
     });

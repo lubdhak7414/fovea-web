@@ -63,7 +63,8 @@ export class WSBridge {
       // Only one extension at a time; queue behavior: reject new if one active
       if (this.extensionSocket && this.extensionSocket.readyState === WebSocket.OPEN) {
         console.error('[WSBridge] Second extension attempted to connect — closing old socket');
-        try { this.extensionSocket.close(); } catch {}
+        // 4001 tells the replaced extension not to reconnect and take the slot back
+        try { this.extensionSocket.close(4001, 'replaced'); } catch {}
       }
       console.error('[WSBridge] Extension connected', req.socket.remoteAddress);
       this.extensionSocket = ws;

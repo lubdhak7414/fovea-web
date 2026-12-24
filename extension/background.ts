@@ -32,6 +32,7 @@ let reconnectAlarmSet = false;
 let wsPort = DEFAULT_WS_PORT;
 let wsToken: string | undefined;
 let wsConnected = false; // mirrors the offscreen document's reported status on Chrome
+let wsReplaced = false; // another browser took over the bridge
 
 const consoleLogs: Array<{ level: string; text: string; timestamp: number }> = [];
 
@@ -82,6 +83,7 @@ chrome.storage.onChanged?.addListener((changes, area) => {
 });
 
 function connectWebSocket(): void {
+  if (wsReplaced) return;
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   const url = buildWsUrl();
   log(`Connecting to ws://127.0.0.1:${wsPort} ${wsToken ? '(token protected)' : ''} ...`);
@@ -102,7 +104,15 @@ function connectWebSocket(): void {
     }
     try { socket.send(JSON.stringify(response)); } catch (e) { log('Failed to send response', e); }
   };
-  ws.onclose = () => { if (ws !== socket) return; log('WebSocket closed'); ws = null; wsConnected = false; updateBadge(false); scheduleReconnectAlarm(); };
+  ws.onclose = (e: CloseEvent) => {
+    if (ws !== socket) return;
+    log('WebSocket closed', e.code);
+    ws = null;
+    wsConnected = false;
+    updateBadge(false);
+    if (e.code === 4001) wsReplaced = true;
+    else scheduleReconnectAlarm();
+  };
   ws.onerror = () => { log('WebSocket error'); };
 }
 
@@ -581,12 +591,12 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
     if (HAS_OFFSCREEN) {
       // wsConnected is lost when the service worker restarts, so ask the socket's owner
       chrome.runtime.sendMessage({ type: 'FOVEA_QUERY_STATUS' })
-        .then((r?: { connected?: boolean }) => { wsConnected = !!r?.connected; })
+        .then((r?: { connected?: boolean; replaced?: boolean }) => { wsConnected = !!r?.connected; wsReplaced = !!r?.replaced; })
         .catch(() => { wsConnected = false; })
-        .finally(() => { updateBadge(wsConnected); sendResponse({ connected: wsConnected }); });
+        .finally(() => { updateBadge(wsConnected); sendResponse({ connected: wsConnected, replaced: wsReplaced }); });
       return true;
     }
-    sendResponse({ connected: ws !== null && ws.readyState === WebSocket.OPEN });
+    sendResponse({ connected: ws !== null && ws.readyState === WebSocket.OPEN, replaced: wsReplaced });
     return true;
   }
   if (msg['type'] === 'RECONNECT_WS') {
@@ -598,6 +608,7 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
         return;
       }
       await loadWsSettings();
+      wsReplaced = false;
       if (ws) { try { ws.close(); } catch {} ws = null; }
       reconnectDelay = RECONNECT_BASE_MS;
       reconnectAlarmSet = false;

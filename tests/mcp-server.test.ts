@@ -82,6 +82,14 @@ describe('MCP WebSocket Bridge Tests', () => {
     second.close();
   });
 
+  it('closes a replaced socket with 4001 so it does not reconnect', async () => {
+    const first = await connect();
+    const code = new Promise((r) => first.on('close', r));
+    const second = await connect();
+    await expect(code).resolves.toBe(4001);
+    second.close();
+  });
+
   it('reports disconnected status initially', () => {
     expect(bridge.isConnected()).toBe(false);
   });
