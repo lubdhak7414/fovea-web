@@ -161,7 +161,19 @@ const ACTION_TIMEOUT_MS: Record<string, number> = {
   NAVIGATE: 20_000,
   GET_A11Y_TREE: 20_000,
 };
-async function bridgeCall(action: string, params?: Record<string, unknown>) {
+// Calls share the active tab and its single debugger session, so running them side by
+// side detaches the debugger under each other. Queue here so a waiting call's bridge
+// timeout only starts once it is actually sent.
+let queue: Promise<unknown> = Promise.resolve();
+function bridgeCall(action: string, params?: Record<string, unknown>) {
+  // Listing tabs touches no page, so it stays usable while another call is stuck
+  if (action === 'TABS_LIST') return sendNow(action, params);
+  const run = queue.then(() => sendNow(action, params));
+  queue = run.catch(() => {});
+  return run;
+}
+
+async function sendNow(action: string, params?: Record<string, unknown>) {
   const wsReq: WSRequestMessage = { id: randomUUID(), action: action as never, params };
   let timeout = ACTION_TIMEOUT_MS[action];
   // The bridge must outlast the caller's own navigation timeout
