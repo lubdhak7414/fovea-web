@@ -163,8 +163,9 @@ function collectAuditSnapshot(checkTapTargets: boolean) {
   const elements: Array<{ selector: string; tag: string; box: { x: number; y: number; width: number; height: number }; computedWidth: string; computedPosition: string; isFixedWidth: boolean; isInteractive: boolean }> = [];
   const all = document.querySelectorAll('*');
   let count = 0;
+  let truncated = false;
   for (const el of Array.from(all)) {
-    if (count > 300) break;
+    if (count > 300) { truncated = true; break; }
     const rect = (el as HTMLElement).getBoundingClientRect();
     // Skip invisible / tiny
     if (rect.width === 0 && rect.height === 0) continue;
@@ -200,6 +201,7 @@ function collectAuditSnapshot(checkTapTargets: boolean) {
     hasMetaViewport: !!meta,
     metaViewportContent: meta?.getAttribute('content') ?? null,
     elements,
+    truncated,
   };
 }
 

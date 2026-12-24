@@ -503,7 +503,7 @@ async function handleAuditResponsive(req: WSRequestMessage): Promise<WSResponseM
           } else if (data) screenshotOmitted = 'too large to include; audit fewer devices or a shorter page';
         } catch {}
       }
-      breakpoints.push({ device, width: vw, height: vh, hasOverflow: scrollWidth > vw + 1, issues, ...(screenshotBase64 ? { screenshotBase64 } : {}), ...(screenshotOmitted ? { screenshotOmitted } : {}) });
+      breakpoints.push({ device, width: vw, height: vh, hasOverflow: scrollWidth > vw + 1, issues, ...(screenshotBase64 ? { screenshotBase64 } : {}), ...(screenshotOmitted ? { screenshotOmitted } : {}), ...(snapshot['truncated'] ? { elementsTruncated: true } : {}) });
     }
   } finally {
     try { await sendCDP(tabId, 'Emulation.clearDeviceMetricsOverride'); } catch {}

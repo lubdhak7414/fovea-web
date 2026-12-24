@@ -311,6 +311,8 @@ async function callTool({ name, arguments: args }: { name: string; arguments?: R
           try {
             md = formatAuditAsMarkdown(audit as unknown as never);
           } catch {}
+          const partial = (audit.breakpoints as Array<{ device: string; elementsTruncated?: boolean }>).filter((b) => b.elementsTruncated).map((b) => b.device);
+          if (partial.length) md += `\n\nPartial check: only the first 301 visible elements were inspected on ${partial.join(', ')}.`;
         }
         // Screenshots go out as image blocks; inline base64 text would flood the model's context
         const images: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [];
