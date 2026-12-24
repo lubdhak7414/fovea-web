@@ -288,7 +288,7 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
               el.dispatchEvent(new KeyboardEvent('keypress', { key: ch, bubbles: true }));
               el.dispatchEvent(new Event('input', { bubbles: true }));
               el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
-              if (delayMs > 0) await new Promise((r) => setTimeout(r, Math.min(delayMs, 100)));
+              if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
             }
           }
           el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -314,7 +314,7 @@ chrome.runtime.onMessage.addListener((msg: Record<string, unknown>, _sender, sen
           }
           // Report what the field holds when the page or browser changed it (never for passwords)
           const changed = !atOnce && type !== 'password' && 'value' in el && input.value !== base + text;
-          sendResponse({ success: true, selector, typed: text.length, ...(submitted === undefined ? {} : { submitted }), ...(changed ? { value: input.value } : {}) });
+          sendResponse({ success: true, selector, typed: text.length, delayMs, ...(submitted === undefined ? {} : { submitted }), ...(changed ? { value: input.value } : {}) });
           break;
         }
         case 'PRESS_KEY': {

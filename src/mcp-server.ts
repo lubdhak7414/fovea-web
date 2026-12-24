@@ -28,6 +28,7 @@ import {
   SwipeSchema,
   TabsSchema,
 } from './tools.js';
+import { typingPlan } from './limits.js';
 
 const rawPort = process.env.WS_PORT ?? String(WS_DEFAULT_PORT);
 let WS_PORT = parseInt(rawPort, 10);
@@ -165,6 +166,11 @@ async function bridgeCall(action: string, params?: Record<string, unknown>) {
   let timeout = ACTION_TIMEOUT_MS[action];
   // The bridge must outlast the caller's own navigation timeout
   if (action === 'NAVIGATE' && typeof params?.['timeoutMs'] === 'number') timeout = params['timeoutMs'] + 5_000;
+  if (action === 'TYPE_TEXT') {
+    const plan = typingPlan(String(params?.['text'] ?? '').length, Number(params?.['delayMs'] ?? 20));
+    wsReq.params = { ...params, delayMs: plan.delayMs };
+    timeout = plan.timeoutMs;
+  }
   return bridge.sendCommand(wsReq, timeout);
 }
 
